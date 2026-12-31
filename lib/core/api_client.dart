@@ -1,0 +1,600 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:http/http.dart' as http;
+
+import 'models.dart';
+
+class StudioApiException implements Exception {
+  final String message;
+  final int? status;
+  StudioApiException(this.message, {this.status});
+  @override
+  String toString() => message;
+}
+
+/// Talks to a running Unsloth Studio server. Every call carries the paired
+/// API key / session token as a bearer token.
+class StudioApi {
+  final String baseUrl;
+  final String token;
+  final http.Client _client = http.Client();
+
+  StudioApi(this.baseUrl, this.token);
+
+  factory StudioApi.fromServer(ServerConfig s) => StudioApi(normalizeUrl(s.url), s.token);
+
+  /// Accepts `host`, `host:port`, `http://host:port/` and normalises to an
+  /// origin. Defaults to http + port 8888, Studio's default.
+  static String normalizeUrl(String raw) {
+    var s = raw.trim();
+    if (s.isEmpty) return '';
+    if (!s.contains('://')) s = 'http://$s';
+    while (s.endsWith('/')) {
+      s = s.substring(0, s.length - 1);
+    }
+    final uri = Uri.tryParse(s);
+    if (uri == null || uri.host.isEmpty) return s;
+    final hasPort = uri.hasPort;
+    if (!hasPort && (uri.scheme == 'http' || uri.scheme == 'https')) {
+      final port = uri.scheme == 'https' ? 443 : 8888;
+      return uri.replace(port: port).toString();
+    }
+    return s;
+  }
+
+  Uri _uri(String path, [Map<String, dynamic>? query]) {
+    final u = Uri.parse('$baseUrl$path');
+    if (query == null || query.isEmpty) return u;
+    return u.replace(queryParameters: {
+      ...u.queryParameters,
+      for (final e in query.entries) if (e.value != null) e.key: e.value.toString(),
+    });
+  }
+
+  Map<String, String> get _headers => {
+        'Authorization': 'Bearer $token',
+        'Accept': 'application/json',
+        'Content-Type': 'application/json',
+      };
+
+  Never _throwFor(http.Response r, String path) {
+    String msg = 'HTTP ${r.statusCode}';
+    try {
+      final body = jsonDecode(utf8.decode(r.bodyBytes));
+      if (body is Map) {
+        final d = body['detail'] ?? body['message'] ?? body['error'];
+        if (d is String) {
+          msg = d;
+        } else if (d is List && d.isNotEmpty && d.first is Map) {
+          msg = (d.first['msg'] ?? d.first.toString()).toString();
+        } else if (d != null) {
+          msg = d.toString();
+        }
+      }
+    } catch (_) {
+      if (r.body.isNotEmpty && r.body.length < 200) msg = r.body;
+    }
+    throw StudioApiException(msg, status: r.statusCode);
+  }
+
+  dynamic _decode(http.Response r, String path) {
+    if (r.statusCode >= 400) _throwFor(r, path);
+    if (r.bodyBytes.isEmpty) return null;
+    return jsonDecode(utf8.decode(r.bodyBytes));
+  }
+
+  Future<dynamic> get(String path, {Map<String, dynamic>? query}) async {
+    try {
+      final r = await _client.get(_uri(path, query), headers: _headers).timeout(const Duration(seconds: 40));
+      return _decode(r, path);
+    } on SocketException catch (e) {
+      throw StudioApiException('Cannot reach the server (${e.message})');
+    } on TimeoutException {
+      throw StudioApiException('The server took too long to answer');
+    } on http.ClientException catch (e) {
+      throw StudioApiException('Connection failed: ${e.message}');
+    }
+  }
+
+  Future<dynamic> post(String path, [Map<String, dynamic>? body, Duration? timeout]) async {
+    try {
+      final r = await _client
+          .post(_uri(path), headers: _headers, body: jsonEncode(body ?? const {}))
+          .timeout(timeout ?? const Duration(seconds: 90));
+      return _decode(r, path);
+    } on SocketException catch (e) {
+      throw StudioApiException('Cannot reach the server (${e.message})');
+    } on TimeoutException {
+      throw StudioApiException('The server took too long to answer');
+    } on http.ClientException catch (e) {
+      throw StudioApiException('Connection failed: ${e.message}');
+    }
+  }
+
+  Future<dynamic> put(String path, [Map<String, dynamic>? body]) async {
+    final r = await _client
+        .put(_uri(path), headers: _headers, body: jsonEncode(body ?? const {}))
+        .timeout(const Duration(seconds: 60));
+    return _decode(r, path);
+  }
+
+  Future<dynamic> patch(String path, [Map<String, dynamic>? body]) async {
+    final r = await _client
+        .patch(_uri(path), headers: _headers, body: jsonEncode(body ?? const {}))
+        .timeout(const Duration(seconds: 60));
+    return _decode(r, path);
+  }
+
+  Future<dynamic> delete(String path, [Map<String, dynamic>? query]) async {
+    final r = await _client.delete(_uri(path, query), headers: _headers).timeout(const Duration(seconds: 60));
+    return _decode(r, path);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Auth / identity
+  // ---------------------------------------------------------------------------
+
+  Future<Map<String, dynamic>> authStatus() async {
+    final j = await get('/api/auth/status');
+    return j is Map ? Map<String, dynamic>.from(j) : {};
+  }
+
+  Future<Map<String, dynamic>> login(String username, String password) async {
+    final j = await post('/api/auth/login', {'username': username, 'password': password});
+    return j is Map ? Map<String, dynamic>.from(j) : {};
+  }
+
+  Future<Map<String, dynamic>> account() async {
+    final j = await get('/api/auth/account');
+    return j is Map ? Map<String, dynamic>.from(j) : {};
+  }
+
+  Future<Map<String, dynamic>> updateStatus() async {
+    final j = await get('/api/studio/update-status');
+    return j is Map ? Map<String, dynamic>.from(j) : {};
+  }
+
+  // ---------------------------------------------------------------------------
+  // Models
+  // ---------------------------------------------------------------------------
+
+  Future<List<ModelInfo>> models() async {
+    // /v1/models is the set of models the server can actually load right now
+    // (quant, context length, loaded flag). /api/models/list carries the rich
+    // flags (vision, audio, gguf, mlx) for a larger catalogue — use it to
+    // enrich entries we know about.
+    final runtime = <String, Map<String, dynamic>>{};
+    final v1 = await get('/v1/models');
+    if (v1 is Map && v1['data'] is List) {
+      for (final m in v1['data'] as List) {
+        if (m is Map && m['id'] != null) runtime[m['id'].toString()] = Map<String, dynamic>.from(m);
+      }
+    }
+    final meta = <String, Map<String, dynamic>>{};
+    try {
+      final listJ = await get('/api/models/list');
+      if (listJ is Map && listJ['models'] is List) {
+        for (final m in listJ['models'] as List) {
+          if (m is Map && m['id'] != null) meta[m['id'].toString()] = Map<String, dynamic>.from(m);
+        }
+      }
+    } catch (_) {}
+    final out = <ModelInfo>[];
+    final seen = <String>{};
+    for (final entry in runtime.entries) {
+      final combined = <String, dynamic>{...?meta[entry.key], ...entry.value};
+      // Prefer the friendly catalogue name, keep v1 capabilities.
+      if (meta[entry.key]?['name'] != null) combined['name'] = meta[entry.key]!['name'];
+      combined['capabilities'] = entry.value['capabilities'] ?? meta[entry.key]?['capabilities'];
+      out.add(ModelInfo.fromJson(combined));
+      seen.add(entry.key);
+    }
+    // Anything in the catalogue that is not in /v1/models: skip — those are not
+    // installed locally (they show up on the Discover tab instead).
+    seen.length;
+    out.sort((a, b) {
+      if (a.loaded != b.loaded) return a.loaded ? -1 : 1;
+      return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    });
+    return out;
+  }
+
+  Future<List<HubModel>> localModels() async {
+    final j = await get('/api/hub/unsloth-models');
+    final out = <HubModel>[];
+    if (j is Map && j['models'] is List) {
+      for (final m in j['models'] as List) {
+        if (m is Map) out.add(HubModel.fromJson(Map<String, dynamic>.from(m)));
+      }
+    }
+    return out;
+  }
+
+  Future<void> loadModel(String modelId, {String? variant}) async {
+    await post('/api/inference/load', {
+      'model_path': modelId,
+      if (variant != null && variant.isNotEmpty) 'gguf_variant': variant,
+      'use_saved_settings': true,
+    }, const Duration(seconds: 120));
+  }
+
+  Future<void> unloadModel(String modelId) async {
+    await post('/api/inference/unload', {'model_path': modelId});
+  }
+
+  Future<Map<String, dynamic>> loadProgress() async {
+    final j = await get('/api/inference/load-progress');
+    return j is Map ? Map<String, dynamic>.from(j) : {};
+  }
+
+  Future<dynamic> searchHubModels(String query) async {
+    // /api/hub/proxy proxies Hugging Face model search.
+    return get('/api/hub/proxy/api/models', query: {
+      'search': query,
+      'limit': 20,
+      'sort': 'downloads',
+      'direction': '-1',
+    });
+  }
+
+  Future<List<String>> ggufVariants(String repoId) async {
+    final j = await get('/api/hub/gguf-variants', query: {'repo_id': repoId});
+    final out = <String>[];
+    if (j is Map) {
+      final v = j['variants'] ?? j['files'] ?? j['data'];
+      if (v is List) {
+        for (final item in v) {
+          if (item is String) out.add(item);
+          if (item is Map) {
+            final label = item['label'] ?? item['quant'] ?? item['name'] ?? item['id'];
+            if (label != null) out.add(label.toString());
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  Future<void> downloadModel(String repoId, {String? variant}) async {
+    await post('/api/hub/download', {
+      'repo_id': repoId,
+      if (variant != null) 'gguf_variant': variant,
+    });
+  }
+
+  Future<List<Map<String, dynamic>>> activeDownloads() async {
+    final j = await get('/api/hub/active-downloads');
+    final out = <Map<String, dynamic>>[];
+    if (j is Map) {
+      for (final key in ['downloads', 'active_downloads', 'items', 'active']) {
+        if (j[key] is List) {
+          for (final d in j[key] as List) {
+            if (d is Map) out.add(Map<String, dynamic>.from(d));
+          }
+        }
+      }
+      if (out.isEmpty && j.values.any((v) => v is Map)) {
+        for (final v in j.values) {
+          if (v is Map) out.add(Map<String, dynamic>.from(v));
+        }
+      }
+    }
+    return out;
+  }
+
+  Future<void> cancelDownload(String repoId) async {
+    await post('/api/hub/download/cancel', {'repo_id': repoId});
+  }
+
+  // ---------------------------------------------------------------------------
+  // Chat
+  // ---------------------------------------------------------------------------
+
+  Future<List<ChatThread>> threads() async {
+    final j = await get('/api/chat/threads');
+    final out = <ChatThread>[];
+    if (j is Map && j['threads'] is List) {
+      for (final t in j['threads'] as List) {
+        if (t is Map) out.add(ChatThread.fromJson(Map<String, dynamic>.from(t)));
+      }
+    }
+    out.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    return out;
+  }
+
+  Future<void> saveThread(ChatThread t) async {
+    await post('/api/chat/threads', {
+      'id': t.id,
+      'title': t.title,
+      'modelType': t.modelType,
+      'modelId': t.modelId,
+      'archived': t.archived,
+      'createdAt': t.createdAt == 0 ? DateTime.now().millisecondsSinceEpoch : t.createdAt,
+      'updatedAt': DateTime.now().millisecondsSinceEpoch,
+    });
+  }
+
+  Future<void> renameThread(String id, String title) async {
+    await patch('/api/chat/threads/$id', {'title': title});
+  }
+
+  Future<void> deleteThread(String id) async {
+    await delete('/api/chat/threads/$id');
+  }
+
+  Future<List<ChatMessage>> messages(String threadId) async {
+    final j = await get('/api/chat/threads/$threadId/messages');
+    final out = <ChatMessage>[];
+    final list = (j is Map && j['messages'] is List) ? j['messages'] as List : (j is List ? j : const []);
+    for (final m in list) {
+      if (m is Map) out.add(ChatMessage.fromJson(Map<String, dynamic>.from(m)));
+    }
+    out.sort((a, b) {
+      final c = a.createdAt.compareTo(b.createdAt);
+      if (c != 0) return c;
+      // Same millisecond (e.g. saved in one sync): user prompt comes first.
+      final r = (a.isUser ? 0 : 1).compareTo(b.isUser ? 0 : 1);
+      return r != 0 ? r : a.id.compareTo(b.id);
+    });
+    return out;
+  }
+
+  Future<void> syncMessages(String threadId, List<ChatMessage> msgs) async {
+    await put('/api/chat/threads/$threadId/messages', {
+      'messages': [for (final m in msgs) if (!m.streaming) m.toSyncJson(threadId)],
+      'pruneMissing': false,
+      'deletedMessageIds': <String>[],
+    });
+  }
+
+  /// Streams an OpenAI-style chat completion from Studio's inference API.
+  /// Emits events: [('reasoning', text)], [('text', text)], [('done', '')].
+  Stream<MapEntry<String, String>> chatStream({
+    required List<Map<String, String>> messages,
+    String model = 'default',
+    double temperature = 0.6,
+    double topP = 0.95,
+    int? maxTokens,
+    String? systemPrompt,
+    bool thinking = true,
+  }) async* {
+    final client = http.Client();
+    final payload = <String, dynamic>{
+      'model': model,
+      'messages': [
+        if (systemPrompt != null && systemPrompt.trim().isNotEmpty)
+          {'role': 'system', 'content': systemPrompt.trim()},
+        ...messages,
+      ],
+      'stream': true,
+      'temperature': temperature,
+      'top_p': topP,
+      if (maxTokens != null && maxTokens > 0) 'max_tokens': maxTokens,
+    };
+    final req = http.Request('POST', _uri('/api/inference/chat/completions'))
+      ..headers.addAll({
+        'Authorization': 'Bearer $token',
+        'Content-Type': 'application/json',
+        'Accept': 'text/event-stream',
+      })
+      ..body = jsonEncode(payload);
+
+    try {
+      final resp = await client.send(req);
+      if (resp.statusCode >= 400) {
+        final body = await resp.stream.bytesToString();
+        String msg = 'HTTP ${resp.statusCode}';
+        try {
+          final dec = jsonDecode(body);
+          msg = (dec is Map ? (dec['detail'] ?? dec['message'] ?? msg) : msg).toString();
+        } catch (_) {}
+        throw StudioApiException(msg, status: resp.statusCode);
+      }
+      final buffer = StringBuffer();
+      await for (final chunk in resp.stream.transform(utf8.decoder)) {
+        buffer.write(chunk);
+        final text = buffer.toString();
+        final lines = text.split('\n');
+        buffer.clear();
+        buffer.write(lines.removeLast());
+        for (final raw in lines) {
+          final line = raw.trim();
+          if (line.isEmpty || !line.startsWith('data:')) continue;
+          final data = line.substring(5).trim();
+          if (data == '[DONE]') {
+            yield const MapEntry('done', '');
+            return;
+          }
+          try {
+            final obj = jsonDecode(data);
+            if (obj is! Map) continue;
+            final choices = obj['choices'];
+            if (choices is List && choices.isNotEmpty) {
+              final c = choices.first;
+              final delta = (c is Map) ? c['delta'] : null;
+              if (delta is Map) {
+                final rc = delta['reasoning_content'] ?? delta['reasoning'];
+                if (rc is String && rc.isNotEmpty) yield MapEntry('reasoning', rc);
+                final tc = delta['content'];
+                if (tc is String && tc.isNotEmpty) yield MapEntry('text', tc);
+              } else if (c is Map && c['text'] is String) {
+                yield MapEntry('text', c['text'] as String);
+              }
+            }
+          } catch (_) {
+            // Partial JSON on a split line — ignore.
+          }
+        }
+      }
+      yield const MapEntry('done', '');
+    } on StudioApiException {
+      rethrow;
+    } on SocketException catch (e) {
+      throw StudioApiException('Lost the connection to the server (${e.message})');
+    } catch (e) {
+      throw StudioApiException('Generation failed: $e');
+    } finally {
+      client.close();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Training
+  // ---------------------------------------------------------------------------
+
+  Future<List<TrainRun>> trainRuns() async {
+    final j = await get('/api/train/runs');
+    final out = <TrainRun>[];
+    if (j is Map && j['runs'] is List) {
+      for (final r in j['runs'] as List) {
+        if (r is Map) out.add(TrainRun.fromJson(Map<String, dynamic>.from(r)));
+      }
+    }
+    return out;
+  }
+
+  Future<TrainStatus> trainStatus() async {
+    final j = await get('/api/train/status');
+    return TrainStatus.fromJson(j is Map ? Map<String, dynamic>.from(j) : {});
+  }
+
+  Future<TrainMetrics> trainMetrics() async {
+    final j = await get('/api/train/metrics');
+    return TrainMetrics.fromJson(j is Map ? Map<String, dynamic>.from(j) : {});
+  }
+
+  Future<void> stopTraining({required bool save, required String jobId}) async {
+    await post('/api/train/stop', {'save': save, 'expected_job_id': jobId});
+  }
+
+  Future<void> startTraining(Map<String, dynamic> config) async {
+    await post('/api/train/start', config);
+  }
+
+  Future<List<DatasetItem>> localDatasets() async {
+    final j = await get('/api/datasets/local');
+    final out = <DatasetItem>[];
+    if (j is Map && j['datasets'] is List) {
+      for (final d in j['datasets'] as List) {
+        if (d is Map) out.add(DatasetItem.fromJson(Map<String, dynamic>.from(d)));
+        if (d is String) out.add(DatasetItem(id: d, name: d.split('/').last, source: d, rows: 0));
+      }
+    }
+    return out;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Export
+  // ---------------------------------------------------------------------------
+
+  Future<ExportStatus> exportStatus() async {
+    final j = await get('/api/export/status');
+    return ExportStatus.fromJson(j is Map ? Map<String, dynamic>.from(j) : {});
+  }
+
+  Future<dynamic> exportLogs() async {
+    return get('/api/export/logs');
+  }
+
+  Future<void> loadCheckpoint(String checkpointPath) async {
+    await post('/api/export/load-checkpoint', {'checkpoint_path': checkpointPath});
+  }
+
+  // ---------------------------------------------------------------------------
+  // System
+  // ---------------------------------------------------------------------------
+
+  Future<SystemSnapshot> system() async {
+    final j = await get('/api/system');
+    return SystemSnapshot.fromJson(j is Map ? Map<String, dynamic>.from(j) : {});
+  }
+
+  Future<double> diskFree() async {
+    final j = await get('/api/system/disk');
+    if (j is Map) {
+      final f = j['free_gb'];
+      if (f is num) return f.toDouble();
+      if (f is String) return double.tryParse(f) ?? 0;
+    }
+    return 0;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Settings / keys
+  // ---------------------------------------------------------------------------
+
+  Future<List<ApiKeyItem>> apiKeys() async {
+    final j = await get('/api/auth/api-keys');
+    final out = <ApiKeyItem>[];
+    if (j is Map && j['api_keys'] is List) {
+      for (final k in j['api_keys'] as List) {
+        if (k is Map) out.add(ApiKeyItem.fromJson(Map<String, dynamic>.from(k)));
+      }
+    }
+    return out;
+  }
+
+  Future<String> createApiKey(String name) async {
+    final j = await post('/api/auth/api-keys', {'name': name, 'access': 'full'});
+    if (j is Map) {
+      return (j['key'] ?? j['api_key'] ?? j['token'] ?? '').toString();
+    }
+    return '';
+  }
+
+  Future<void> revokeApiKey(int id) async {
+    await delete('/api/auth/api-keys/$id');
+  }
+
+  Future<Map<String, dynamic>> chatSettings() async {
+    final j = await get('/api/chat/settings');
+    return j is Map ? Map<String, dynamic>.from(j) : {};
+  }
+
+  Future<void> saveChatSettings(Map<String, dynamic> s) async {
+    await put('/api/chat/settings', s);
+  }
+
+  Future<List<Map<String, dynamic>>> knowledgeBases() async {
+    final j = await get('/api/rag/knowledge-bases');
+    final out = <Map<String, dynamic>>[];
+    if (j is Map && j['knowledgeBases'] is List) {
+      for (final k in j['knowledgeBases'] as List) {
+        if (k is Map) out.add(Map<String, dynamic>.from(k));
+      }
+    }
+    return out;
+  }
+
+  Future<List<Map<String, dynamic>>> recipes() async {
+    final j = await get('/api/data-recipe/recipes');
+    final out = <Map<String, dynamic>>[];
+    if (j is Map && j['recipes'] is List) {
+      for (final k in j['recipes'] as List) {
+        if (k is Map) out.add(Map<String, dynamic>.from(k));
+      }
+    }
+    return out;
+  }
+
+  Future<List<Map<String, dynamic>>> mcpServers() async {
+    final j = await get('/api/mcp/servers/');
+    final out = <Map<String, dynamic>>[];
+    if (j is Map) {
+      for (final key in ['servers', 'items']) {
+        if (j[key] is List) {
+          for (final k in j[key] as List) {
+            if (k is Map) out.add(Map<String, dynamic>.from(k));
+          }
+        }
+      }
+    } else if (j is List) {
+      for (final k in j) {
+        if (k is Map) out.add(Map<String, dynamic>.from(k));
+      }
+    }
+    return out;
+  }
+}
