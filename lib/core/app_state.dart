@@ -275,7 +275,13 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _reconnectQuiet(ServerConfig s) async {
-    if (s.token.isEmpty) return;
+    if (s.token.isEmpty) {
+      connected = false;
+      connecting = false;
+      connectError = 'This server has no saved API key on this phone. Paste your API key below and tap Connect.';
+      notifyListeners();
+      return;
+    }
     connecting = true;
     notifyListeners();
     try {
@@ -293,7 +299,13 @@ class AppState extends ChangeNotifier {
     } catch (e) {
       if (active?.id == s.id) {
         connected = false;
-        connectError = e is StudioApiException ? e.message : e.toString();
+        if (e is StudioApiException) {
+          connectError = e.status == 401
+              ? 'The server rejected the saved API key (401). Paste a fresh key below and tap Connect.'
+              : '${e.message} (HTTP ${e.status})';
+        } else {
+          connectError = 'Could not reach ${s.url} — check Tailscale/LAN and that Studio is running. ($e)';
+        }
       }
     } finally {
       connecting = false;

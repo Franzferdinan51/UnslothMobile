@@ -136,6 +136,14 @@ class _PairingPageState extends State<PairingPage> {
 
             if (app.servers.isNotEmpty) ...[
               const SectionHeader('Paired servers'),
+              if (app.connectError != null && !app.connecting)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: ErrorBox(
+                    app.connectError!,
+                    onRetry: app.active == null ? null : () => app.selectServer(app.active!),
+                  ),
+                ),
               for (final s in app.servers)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
@@ -144,7 +152,11 @@ class _PairingPageState extends State<PairingPage> {
                     active: app.active?.id == s.id,
                     connected: app.active?.id == s.id && app.connected,
                     connecting: app.active?.id == s.id && app.connecting,
-                    onTap: () => app.selectServer(s),
+                    onTap: () {
+                      _urlController.text = s.url;
+                      _nameController.text = s.name;
+                      app.selectServer(s);
+                    },
                     onRemove: () => _confirmRemove(s),
                   ),
                 ),
@@ -329,8 +341,22 @@ class _ServerRow extends StatelessWidget {
                 const SizedBox(height: 2),
                 Text(
                   server.url.replaceFirst(RegExp(r'^https?://'), ''),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 12, color: scheme.onSurface.withValues(alpha: 0.55)),
                 ),
+                if (!connected && !connecting)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text(
+                      active ? 'Not connected — tap to retry' : 'Tap to connect',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: active ? StudioColors.warning : scheme.primary,
+                      ),
+                    ),
+                  ),
               ],
             ),
           ),
@@ -338,12 +364,18 @@ class _ServerRow extends StatelessWidget {
             const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
           else if (active && connected)
             const StatusPill(label: 'Connected', color: StudioColors.success)
-          else
+          else ...[
+            IconButton(
+              icon: const Icon(Icons.refresh_rounded, size: 20),
+              onPressed: onTap,
+              tooltip: active ? 'Reconnect' : 'Connect',
+            ),
             IconButton(
               icon: const Icon(Icons.delete_outline_rounded, size: 20),
               onPressed: onRemove,
               tooltip: 'Remove',
             ),
+          ],
         ],
       ),
     );
