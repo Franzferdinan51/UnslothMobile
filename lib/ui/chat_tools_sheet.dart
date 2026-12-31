@@ -4,6 +4,7 @@ import '../core/api_client.dart';
 import '../core/chat_options.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
+import '../widgets/genui.dart';
 
 /// Bottom sheet with the per-chat Unsloth Studio controls: thinking, built-in
 /// tools, MCP connectors, knowledge-base grounding, deep research, tool
@@ -460,6 +461,34 @@ class _ChatToolsSheetState extends State<_ChatToolsSheet> {
             decoration: const InputDecoration(
               hintText: 'Optional instructions for this chat…',
             ),
+          ),
+
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              ActionChip(
+                avatar: Icon(Icons.auto_awesome_rounded, size: 14, color: scheme.primary),
+                label: const Text('Add GenUI cards', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                visualDensity: VisualDensity.compact,
+                onPressed: () {
+                  if (_system.text.contains('tagged genui')) return;
+                  final base = _system.text.trim();
+                  _system.text = (base.isEmpty ? '' : '$base\n\n') + genUiSystemPrompt;
+                  _system.selection = TextSelection.collapsed(offset: _system.text.length);
+                  setState(() {});
+                },
+              ),
+              ActionChip(
+                avatar: Icon(Icons.cleaning_services_rounded, size: 14, color: scheme.onSurface.withValues(alpha: 0.6)),
+                label: const Text('Clear prompt', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                visualDensity: VisualDensity.compact,
+                onPressed: () => setState(() {
+                  _system.clear();
+                }),
+              ),
+            ],
           ),
 
           _title('Sampling'),

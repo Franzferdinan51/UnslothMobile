@@ -11,6 +11,7 @@ import '../core/app_state.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
+import '../widgets/genui.dart';
 import '../widgets/model_picker.dart';
 import 'chat_tools_sheet.dart';
 
@@ -394,6 +395,11 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
                         itemBuilder: (ctx, i) => _MessageBubble(
                           message: _messages[i],
                           showThinking: _opts.thinking,
+                          onPrompt: (p) {
+                            _input.text = p;
+                            _input.selection = TextSelection.collapsed(offset: p.length);
+                            setState(() {});
+                          },
                           onRegenerate: (!_sending && i == _messages.length - 1 && !_messages[i].isUser)
                               ? _regenerate
                               : null,
@@ -613,7 +619,8 @@ class _MessageBubble extends StatelessWidget {
   final ChatMessage message;
   final bool showThinking;
   final VoidCallback? onRegenerate;
-  const _MessageBubble({required this.message, this.showThinking = true, this.onRegenerate});
+  final ValueChanged<String>? onPrompt;
+  const _MessageBubble({required this.message, this.showThinking = true, this.onRegenerate, this.onPrompt});
 
   @override
   Widget build(BuildContext context) {
@@ -668,9 +675,10 @@ class _MessageBubble extends StatelessWidget {
                 if (text.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 2),
-                    child: MarkdownBody(
+                    child: GenUiRichText(
                       data: text,
                       selectable: true,
+                      onPrompt: onPrompt,
                       styleSheet: MarkdownStyleSheet(
                         p: const TextStyle(fontSize: 14.5, height: 1.55),
                         h1: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
