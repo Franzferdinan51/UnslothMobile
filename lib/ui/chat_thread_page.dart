@@ -389,7 +389,7 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
                         providerName: _external?.providerName,
                       )
                     : ListView.builder(
-                        controller: _scroll,
+                        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, controller: _scroll,
                         padding: const EdgeInsets.fromLTRB(14, 12, 14, 16),
                         itemCount: _messages.length,
                         itemBuilder: (ctx, i) => _MessageBubble(
@@ -407,11 +407,13 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
                       ),
           ),
           if (_opts.activeChips.isNotEmpty)
-            SizedBox(
-              height: 30,
+            Padding(
+              padding: const EdgeInsets.only(top: 6, bottom: 6),
+              child: SizedBox(
+              height: 27,
               child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 14),
+                keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
                 itemCount: _opts.activeChips.length + 1,
                 separatorBuilder: (_, _) => const SizedBox(width: 6),
                 itemBuilder: (ctx, i) {
@@ -420,7 +422,7 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
                       borderRadius: BorderRadius.circular(20),
                       onTap: _openTools,
                       child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                         decoration: BoxDecoration(
                           color: scheme.surfaceContainerHighest.withValues(alpha: 0.6),
                           borderRadius: BorderRadius.circular(20),
@@ -449,7 +451,7 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
                     onTap: _openTools,
                     child: Container(
                       alignment: Alignment.center,
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
                       decoration: BoxDecoration(
                         color: scheme.primary.withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(20),
@@ -463,6 +465,7 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
                   );
                 },
               ),
+            ),
             ),
           _Composer(
             controller: _input,
@@ -500,7 +503,7 @@ class _EmptyChat extends StatelessWidget {
       Icons.school_outlined,
     ];
     return ListView(
-      padding: const EdgeInsets.fromLTRB(24, 60, 24, 24),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(24, 60, 24, 24),
       children: [
         const Center(child: StudioMark(size: 64)),
         const SizedBox(height: 18),
@@ -1052,15 +1055,14 @@ class _ComposerState extends State<_Composer> {
             ),
           ),
         ),
-        if (widget.sending) _stopButton(),
       ],
     );
   }
 
-  Widget _stopButton() {
+  Widget _stopButton([double size = 40]) {
     return Container(
-      width: 40,
-      height: 40,
+      width: size,
+      height: size,
       decoration: BoxDecoration(
         color: StudioColors.danger.withValues(alpha: 0.12),
         shape: BoxShape.circle,
@@ -1140,11 +1142,12 @@ class _ComposerState extends State<_Composer> {
 
   Widget _sendButton(double size) {
     final scheme = context.colors;
+    if (widget.sending) return _stopButton(size);
     return SizedBox(
       width: size,
       height: size,
       child: FilledButton(
-        onPressed: widget.sending ? null : widget.onSend,
+        onPressed: widget.onSend,
         style: FilledButton.styleFrom(
           padding: EdgeInsets.zero,
           backgroundColor: scheme.primary,
@@ -1152,7 +1155,7 @@ class _ComposerState extends State<_Composer> {
           shape: const CircleBorder(),
           minimumSize: Size(size, size),
         ),
-        child: Icon(widget.sending ? Icons.hourglass_top_rounded : Icons.arrow_upward_rounded, size: 20),
+        child: Icon(Icons.arrow_upward_rounded, size: 20),
       ),
     );
   }

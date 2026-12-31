@@ -270,7 +270,7 @@ class _SettingsAdvancedPageState extends State<SettingsAdvancedPage> {
           : RefreshIndicator(
               onRefresh: _loadAll,
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
+                keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
                 children: [
                   _webSearchSection(),
                   _limitsSection(),

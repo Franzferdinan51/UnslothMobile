@@ -166,7 +166,7 @@ class _LiveTabState extends State<_LiveTab> {
       return RefreshIndicator(
         onRefresh: _tick,
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 24, 16, 24),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(16, 24, 16, 24),
           children: [
             EmptyState(
               icon: Icons.bolt_rounded,
@@ -201,7 +201,7 @@ class _LiveTabState extends State<_LiveTab> {
     return RefreshIndicator(
       onRefresh: _tick,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
         children: [
           StudioCard(
             padding: const EdgeInsets.all(16),
@@ -425,7 +425,7 @@ class _HistoryTabState extends State<_HistoryTab> with AutomaticKeepAliveClientM
     return RefreshIndicator(
       onRefresh: _load,
       child: ListView.builder(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
         itemCount: _runs.length,
         itemBuilder: (ctx, i) {
           final r = _runs[i];
@@ -488,7 +488,7 @@ class _HistoryTabState extends State<_HistoryTab> with AutomaticKeepAliveClientM
       builder: (_) => Padding(
         padding: const EdgeInsets.fromLTRB(18, 0, 18, 28),
         child: SingleChildScrollView(
-          child: Column(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(r.projectName.isNotEmpty ? r.projectName : 'Training run', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
@@ -690,7 +690,7 @@ class _NewRunTabState extends State<_NewRunTab> with AutomaticKeepAliveClientMix
     _ensureChoices();
     final scheme = context.colors;
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
       children: [
         const SectionHeader('Model'),
         StudioCard(
@@ -1082,7 +1082,7 @@ class _ExportTabState extends State<_ExportTab> with AutomaticKeepAliveClientMix
     final s = _status;
     final scheme = context.colors;
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
       children: [
         StudioCard(
           padding: const EdgeInsets.all(16),

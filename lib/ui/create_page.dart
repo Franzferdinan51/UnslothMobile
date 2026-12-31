@@ -66,7 +66,7 @@ class _CreatePageState extends State<CreatePage> {
           SizedBox(
             height: 44,
             child: ListView.separated(
-              scrollDirection: Axis.horizontal,
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 16),
               itemCount: _tabs.length,
               separatorBuilder: (_, __) => const SizedBox(width: 8),

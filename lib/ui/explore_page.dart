@@ -61,7 +61,7 @@ class ExplorePage extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(title: const Text('Explore')),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
         children: [
           const SectionHeader('Browse'),
           for (final e in entries)

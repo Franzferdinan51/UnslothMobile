@@ -109,7 +109,7 @@ class _PairingPageState extends State<PairingPage> {
     return Scaffold(
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(20, 28, 20, 40),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(20, 28, 20, 40),
           children: [
             Row(
               children: [

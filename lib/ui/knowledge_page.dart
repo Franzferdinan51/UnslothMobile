@@ -220,7 +220,7 @@ class _KnowledgePageState extends State<KnowledgePage> {
                   : RefreshIndicator(
                       onRefresh: _refresh,
                       child: ListView(
-                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
                         children: [
                           const SectionHeader('Knowledge bases'),
                           for (final kb in _bases)
@@ -426,7 +426,7 @@ class _KbDetailPageState extends State<_KbDetailPage> {
               : RefreshIndicator(
                   onRefresh: _refresh,
                   child: ListView(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
                     children: [
                       Row(
                         children: [

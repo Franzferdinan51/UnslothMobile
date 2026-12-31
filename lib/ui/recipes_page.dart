@@ -228,7 +228,7 @@ class _RecipesPageState extends State<RecipesPage> {
               : RefreshIndicator(
                   onRefresh: _refresh,
                   child: ListView(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
                     children: [
                       if (_job != null) _CurrentJobCard(job: _job!, busy: _jobBusy, onCancel: _cancelJob),
                       const SectionHeader('Saved recipes'),

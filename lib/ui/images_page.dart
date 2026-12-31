@@ -324,7 +324,7 @@ class _ImagesPageState extends State<ImagesPage> {
     final api = app.api;
     if (api == null) {
       return ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         children: const [
           EmptyState(
             icon: Icons.cloud_off_outlined,
@@ -342,7 +342,7 @@ class _ImagesPageState extends State<ImagesPage> {
     final family = (_status['family'] ?? '').toString();
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
       children: [
         SectionHeader(
           'Image model',

@@ -106,7 +106,7 @@ class _SystemPageState extends State<SystemPage> with AutomaticKeepAliveClientMi
     return RefreshIndicator(
       onRefresh: () => _load(initial: true),
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
         children: [
           StudioCard(
             padding: const EdgeInsets.all(16),

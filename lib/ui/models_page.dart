@@ -259,7 +259,7 @@ class _ModelsPageState extends State<ModelsPage> with AutomaticKeepAliveClientMi
     return RefreshIndicator(
       onRefresh: _refresh,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
         children: [
           if (_models.isNotEmpty) ...[
             const SectionHeader('On this server'),
@@ -310,7 +310,7 @@ class _ModelsPageState extends State<ModelsPage> with AutomaticKeepAliveClientMi
   Widget _buildDiscover() {
     final scheme = context.colors;
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
       children: [
         Row(
           children: [
@@ -779,7 +779,7 @@ class _RepoSheetState extends State<_RepoSheet> {
               ConstrainedBox(
                 constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.42),
                 child: ListView(
-                  shrinkWrap: true,
+                  keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, shrinkWrap: true,
                   children: [
                     for (final v in _variants)
                       Padding(

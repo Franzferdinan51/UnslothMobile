@@ -308,7 +308,7 @@ class _AudioPageState extends State<AudioPage> with AutomaticKeepAliveClientMixi
     final api = app.api;
     if (api == null) {
       return ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         children: const [
           EmptyState(
             icon: Icons.graphic_eq_rounded,
@@ -319,7 +319,7 @@ class _AudioPageState extends State<AudioPage> with AutomaticKeepAliveClientMixi
       );
     }
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
       children: [
         SegmentedButton<String>(
           segments: const [

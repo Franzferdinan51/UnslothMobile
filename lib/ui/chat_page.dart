@@ -334,7 +334,7 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
         child: RefreshIndicator(
           onRefresh: _refresh,
           child: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
             children: [
               // Branded in-body header.
               Row(

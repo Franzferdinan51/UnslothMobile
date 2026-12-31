@@ -258,7 +258,7 @@ class _CharactersPageState extends State<CharactersPage> with AutomaticKeepAlive
       return RefreshIndicator(
         onRefresh: _refresh,
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
           children: [
             SectionHeader('Personas', trailing: '${_personas.length}'),
             for (final p in _personas)
@@ -281,7 +281,7 @@ class _CharactersPageState extends State<CharactersPage> with AutomaticKeepAlive
     return RefreshIndicator(
       onRefresh: _refresh,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
         children: [
           SectionHeader('Characters', trailing: '${_characters.length}'),
           for (final c in _characters)

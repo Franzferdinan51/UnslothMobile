@@ -167,7 +167,7 @@ class _TranslatePageState extends State<TranslatePage> with AutomaticKeepAliveCl
     final app = context.watch<AppState>();
     if (app.api == null) {
       return ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         children: const [
           EmptyState(
             icon: Icons.translate_rounded,
@@ -178,7 +178,7 @@ class _TranslatePageState extends State<TranslatePage> with AutomaticKeepAliveCl
       );
     }
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
       children: [
         if (_selected == null && !_loading) ...[
           StudioCard(

@@ -250,7 +250,7 @@ class _PromptsPageState extends State<PromptsPage> with AutomaticKeepAliveClient
     return RefreshIndicator(
       onRefresh: _refresh,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
         children: [
           if (_lists.isNotEmpty) ...[
             SectionHeader('Lists', trailing: '${_lists.length}'),
@@ -518,7 +518,7 @@ class _SkillsPageState extends State<SkillsPage> with AutomaticKeepAliveClientMi
     return RefreshIndicator(
       onRefresh: _refresh,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
         children: [
           SectionHeader('Skills', trailing: '${shown.length}'),
           const SizedBox(height: 8),
@@ -752,7 +752,7 @@ class _McpServersPageState extends State<McpServersPage> with AutomaticKeepAlive
     return RefreshIndicator(
       onRefresh: _refresh,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
         children: [
           SectionHeader('Servers', trailing: '${_servers.length}'),
           const SizedBox(height: 8),
