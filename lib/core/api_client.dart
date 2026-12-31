@@ -392,8 +392,13 @@ class StudioApi {
 
   /// Streams an OpenAI-style chat completion from Studio's inference API.
   /// Emits events: [('reasoning', text)], [('text', text)], [('done', '')].
+  /// [options] are extra Unsloth Studio chat fields merged into the request body:
+  /// tool flags (`enable_tools`, `enabled_tools`, `mcp_enabled`, `mcp_server_ids`,
+  /// `deep_research_armed`, `permission_mode`, `confirm_tool_calls`), sampling
+  /// (`top_k`, `min_p`, `repetition_penalty`, `seed`, `presence_penalty`),
+  /// thinking (`enable_thinking`, `reasoning_effort`), `rag_scope`, `thread_id`, etc.
   Stream<MapEntry<String, String>> chatStream({
-    required List<Map<String, String>> messages,
+    required List<Map<String, dynamic>> messages,
     String model = 'default',
     double temperature = 0.6,
     double topP = 0.95,
@@ -401,6 +406,7 @@ class StudioApi {
     String? systemPrompt,
     bool thinking = true,
     ExternalModel? external,
+    Map<String, dynamic>? options,
   }) async* {
     final client = http.Client();
     final payload = <String, dynamic>{
@@ -417,6 +423,7 @@ class StudioApi {
       'temperature': temperature,
       'top_p': topP,
       if (maxTokens != null && maxTokens > 0) 'max_tokens': maxTokens,
+      ...?options,
     };
     final req = http.Request('POST', _uri('/api/inference/chat/completions'))
       ..headers.addAll({
@@ -464,6 +471,10 @@ class StudioApi {
                 if (rc is String && rc.isNotEmpty) yield MapEntry('reasoning', rc);
                 final tc = delta['content'];
                 if (tc is String && tc.isNotEmpty) yield MapEntry('text', tc);
+                final tcs = delta['tool_calls'];
+                if (tcs is List && tcs.isNotEmpty) {
+                  yield MapEntry('tool_call', jsonEncode(tcs));
+                }
               } else if (c is Map && c['text'] is String) {
                 yield MapEntry('text', c['text'] as String);
               }
@@ -641,6 +652,50 @@ class StudioApi {
       }
     }
     return out;
+  }
+
+  /// Full-text search across saved chats (`POST /api/chat/messages:search`).
+  Future<dynamic> searchMessages(List<String> terms, {List<String>? threadIds}) async {
+    return post('/api/chat/messages:search', {
+      'terms': terms,
+      if (threadIds != null && threadIds.isNotEmpty) 'threadIds': threadIds,
+    });
+  }
+
+  /// All chats/messages in one payload (used for export / copy as Markdown).
+  Future<Map<String, dynamic>> chatExport({bool archived = false}) async {
+    final j = await get('/api/chat/export', query: {'archived': archived.toString()});
+    return j is Map ? Map<String, dynamic>.from(j) : {};
+  }
+
+  /// Surfaces web search settings (max results, blocked sites, whether the
+  /// server allows editing them).
+  Future<Map<String, dynamic>> webSearchSettings() async {
+    final j = await get('/api/settings/web-search');
+    return j is Map ? Map<String, dynamic>.from(j) : {};
+  }
+
+  /// Tools exposed by one saved MCP server.
+  Future<List<Map<String, dynamic>>> mcpServerTools(String serverId) async {
+    final j = await get('/api/mcp/servers/$serverId/tools');
+    final out = <Map<String, dynamic>>[];
+    if (j is Map && j['tools'] is List) {
+      for (final t in j['tools'] as List) {
+        if (t is Map) out.add(Map<String, dynamic>.from(t));
+      }
+    } else if (j is List) {
+      for (final t in j) {
+        if (t is Map) out.add(Map<String, dynamic>.from(t));
+      }
+    }
+    return out;
+  }
+
+  /// Ask the server to stop an in-flight generation (`POST /api/inference/cancel`).
+  Future<void> cancelInference({String? cancelId}) async {
+    await post('/api/inference/cancel', {
+      if (cancelId != null && cancelId.isNotEmpty) 'cancel_id': cancelId,
+    }, const Duration(seconds: 5));
   }
 }
 

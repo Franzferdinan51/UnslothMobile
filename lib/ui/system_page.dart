@@ -78,6 +78,22 @@ class _SystemPageState extends State<SystemPage> with AutomaticKeepAliveClientMi
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Host monitor'),
+        actions: [
+          IconButton(
+            tooltip: 'Refresh',
+            icon: const Icon(Icons.refresh_rounded, size: 21),
+            onPressed: () => _load(initial: true),
+          ),
+        ],
+      ),
+      body: _body(context),
+    );
+  }
+
+  Widget _body(BuildContext context) {
     final scheme = context.colors;
     if (_loading) return const Center(child: CircularProgressIndicator());
     if (_error != null) return Padding(padding: const EdgeInsets.all(16), child: ErrorBox(_error!, onRetry: () => _load(initial: true)));

@@ -4,46 +4,38 @@ import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
 
-/// The app mark: a rounded gradient tile with a sloth-green "U".
+/// The Unsloth Studio mark — the official sloth logo tile.
 class StudioMark extends StatelessWidget {
   final double size;
-  const StudioMark({super.key, this.size = 56});
+  final bool glow;
+  const StudioMark({super.key, this.size = 56, this.glow = true});
 
   @override
   Widget build(BuildContext context) {
+    final w = ClipRRect(
+      borderRadius: BorderRadius.circular(size * 0.24),
+      child: Image.asset(
+        'assets/branding/unsloth_logo.png',
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        filterQuality: FilterQuality.medium,
+      ),
+    );
+    if (!glow) return w;
     final primary = Theme.of(context).colorScheme.primary;
     return Container(
-      width: size,
-      height: size,
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(size * 0.3),
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            primary,
-            Color.lerp(primary, const Color(0xFF0B3D32), 0.45)!,
-          ],
-        ),
+        borderRadius: BorderRadius.circular(size * 0.24),
         boxShadow: [
           BoxShadow(
-            color: primary.withValues(alpha: 0.28),
-            blurRadius: size * 0.35,
-            offset: Offset(0, size * 0.12),
+            color: primary.withValues(alpha: 0.30),
+            blurRadius: size * 0.30,
+            offset: Offset(0, size * 0.10),
           ),
         ],
       ),
-      alignment: Alignment.center,
-      child: Text(
-        'u',
-        style: TextStyle(
-          fontSize: size * 0.62,
-          fontWeight: FontWeight.w800,
-          height: 1.05,
-          color: Colors.white,
-          letterSpacing: -2,
-        ),
-      ),
+      child: w,
     );
   }
 }

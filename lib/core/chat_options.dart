@@ -1,0 +1,150 @@
+/// Per-chat options that map onto Unsloth Studio's chat request fields
+/// (`/api/inference/chat/completions`): thinking, built-in tools, MCP
+/// connectors, knowledge-base scope and sampling parameters.
+class ChatOptions {
+  /// System prompt sent ahead of the conversation.
+  String systemPrompt;
+
+  /// Whether the model is allowed to think (`enable_thinking`).
+  bool thinking;
+
+  /// `reasoning_effort` sent when [thinking] is on: low | medium | high.
+  String reasoningEffort;
+
+  /// Built-in Studio tools enabled for this chat.
+  /// Keys: web_search, code_execution, image_generation.
+  Set<String> tools;
+
+  /// Deep research mode (`deep_research_armed`).
+  bool deepResearch;
+
+  /// MCP connector tools (`mcp_enabled` + `mcp_server_ids`).
+  bool mcpEnabled;
+  Set<String> mcpServerIds;
+
+  /// Tool permission mode: auto | ask | off.
+  String permissionMode;
+
+  /// Ground answers in a knowledge base (`search_knowledge_base` + `rag_scope`).
+  bool searchKnowledge;
+  String? kbId;
+  int ragTopK;
+
+  // Sampling
+  double temperature;
+  double topP;
+  double topK;
+  double minP;
+  double repetitionPenalty;
+  int? maxTokens;
+  int? seed;
+
+  ChatOptions({
+    this.systemPrompt = '',
+    this.thinking = true,
+    this.reasoningEffort = 'medium',
+    Set<String>? tools,
+    this.deepResearch = false,
+    this.mcpEnabled = false,
+    Set<String>? mcpServerIds,
+    this.permissionMode = 'auto',
+    this.searchKnowledge = false,
+    this.kbId,
+    this.ragTopK = 5,
+    this.temperature = 0.7,
+    this.topP = 0.95,
+    this.topK = 20,
+    this.minP = 0.01,
+    this.repetitionPenalty = 1.0,
+    this.maxTokens,
+    this.seed,
+  })  : tools = tools ?? <String>{},
+        mcpServerIds = mcpServerIds ?? <String>{};
+
+  bool get hasTools =>
+      tools.isNotEmpty ||
+      deepResearch ||
+      (mcpEnabled && mcpServerIds.isNotEmpty) ||
+      searchKnowledge;
+
+  /// Short labels of the tools that are switched on, for the composer chips.
+  List<String> get activeChips => [
+        if (tools.contains('web_search')) 'Web search',
+        if (tools.contains('code_execution')) 'Code',
+        if (tools.contains('image_generation')) 'Images',
+        if (searchKnowledge) 'Knowledge',
+        if (mcpEnabled && mcpServerIds.isNotEmpty) 'MCP',
+        if (deepResearch) 'Deep research',
+      ];
+
+  ChatOptions copy() => ChatOptions(
+        systemPrompt: systemPrompt,
+        thinking: thinking,
+        reasoningEffort: reasoningEffort,
+        tools: {...tools},
+        deepResearch: deepResearch,
+        mcpEnabled: mcpEnabled,
+        mcpServerIds: {...mcpServerIds},
+        permissionMode: permissionMode,
+        searchKnowledge: searchKnowledge,
+        kbId: kbId,
+        ragTopK: ragTopK,
+        temperature: temperature,
+        topP: topP,
+        topK: topK,
+        minP: minP,
+        repetitionPenalty: repetitionPenalty,
+        maxTokens: maxTokens,
+        seed: seed,
+      );
+
+  /// Extra fields merged into the chat completion request body.
+  Map<String, dynamic> toRequest() {
+    final m = <String, dynamic>{};
+    // Sampling
+    m['temperature'] = temperature;
+    m['top_p'] = topP;
+    m['top_k'] = topK.round();
+    m['min_p'] = minP;
+    m['repetition_penalty'] = repetitionPenalty;
+    if (maxTokens != null && maxTokens! > 0) m['max_tokens'] = maxTokens;
+    if (seed != null) m['seed'] = seed;
+    // Thinking
+    m['enable_thinking'] = thinking;
+    if (thinking) m['reasoning_effort'] = reasoningEffort;
+    // Tools
+    if (hasTools) {
+      final enabled = <String>[
+        if (searchKnowledge) 'search_knowledge_base',
+        if (tools.contains('web_search')) ...['web_search', 'web_fetch'],
+        if (tools.contains('code_execution')) ...[
+          'code_execution',
+          'python',
+          'terminal',
+          'edit_file',
+          'view_image',
+        ],
+        if (tools.contains('image_generation')) 'image_generation',
+      ];
+      m['enable_tools'] = true;
+      m['enabled_tools'] = enabled;
+      m['mcp_enabled'] = mcpEnabled && mcpServerIds.isNotEmpty;
+      if (mcpEnabled && mcpServerIds.isNotEmpty) {
+        m['mcp_server_ids'] = mcpServerIds.toList();
+      }
+      m['permission_mode'] = permissionMode;
+      if (permissionMode == 'ask') m['confirm_tool_calls'] = true;
+      if (deepResearch) m['deep_research_armed'] = true;
+      if (searchKnowledge) {
+        m['rag_scope'] = {
+          if (kbId != null && kbId!.isNotEmpty) 'kb_id': kbId,
+          'default_top_k': ragTopK,
+          'mode': 'auto',
+        };
+      }
+    } else {
+      m['enable_tools'] = false;
+    }
+    return m;
+  }
+}

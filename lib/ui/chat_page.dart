@@ -22,6 +22,7 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
   String? _error;
   String _filter = '';
   bool _showArchived = false;
+  final _searchController = TextEditingController();
 
   @override
   bool get wantKeepAlive => true;
@@ -30,6 +31,12 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
   void initState() {
     super.initState();
     _refresh();
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
   }
 
   Future<void> _refresh() async {
@@ -67,6 +74,8 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
   }
 
   Future<void> _rename(ChatThread t) async {
+    final api = context.read<AppState>().api;
+    if (api == null) return;
     final controller = TextEditingController(text: t.title);
     final name = await showDialog<String>(
       context: context,
@@ -82,7 +91,7 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
     );
     if (name == null || name.isEmpty) return;
     try {
-      await context.read<AppState>().api!.renameThread(t.id, name);
+      await api.renameThread(t.id, name);
       t.title = name;
       setState(() {});
     } catch (e) {
@@ -91,6 +100,8 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
   }
 
   Future<void> _delete(ChatThread t) async {
+    final api = context.read<AppState>().api;
+    if (api == null) return;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -108,7 +119,7 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
     );
     if (ok != true) return;
     try {
-      await context.read<AppState>().api!.deleteThread(t.id);
+      await api.deleteThread(t.id);
       setState(() => _threads.removeWhere((x) => x.id == t.id));
     } catch (e) {
       if (mounted) toast(context, 'Delete failed: $e');
@@ -116,8 +127,10 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
   }
 
   Future<void> _toggleArchive(ChatThread t) async {
+    final api = context.read<AppState>().api;
+    if (api == null) return;
     try {
-      await context.read<AppState>().api!.setArchived(t.id, !t.archived);
+      await api.setArchived(t.id, !t.archived);
       setState(() => t.archived = !t.archived);
       if (mounted) toast(context, t.archived ? 'Chat archived' : 'Chat restored');
     } catch (e) {
@@ -126,8 +139,10 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
   }
 
   Future<void> _fork(ChatThread t) async {
+    final api = context.read<AppState>().api;
+    if (api == null) return;
     try {
-      await context.read<AppState>().api!.forkThread(t.id);
+      await api.forkThread(t.id);
       if (mounted) toast(context, 'Chat forked');
       _refresh();
     } catch (e) {
@@ -135,10 +150,159 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
     }
   }
 
+  void _showThreadActions(ChatThread t) {
+    showStudioSheet<void>(
+      context: context,
+      scroll: true,
+      builder: (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListTile(
+            leading: const Icon(Icons.edit_outlined),
+            title: const Text('Rename'),
+            onTap: () {
+              Navigator.pop(ctx);
+              _rename(t);
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.fork_right_rounded),
+            title: const Text('Fork'),
+            onTap: () {
+              Navigator.pop(ctx);
+              _fork(t);
+            },
+          ),
+          ListTile(
+            leading: Icon(t.archived ? Icons.unarchive_outlined : Icons.archive_outlined),
+            title: Text(t.archived ? 'Unarchive' : 'Archive'),
+            onTap: () {
+              Navigator.pop(ctx);
+              _toggleArchive(t);
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.delete_outline_rounded, color: StudioColors.danger),
+            title: const Text('Delete', style: TextStyle(color: StudioColors.danger)),
+            onTap: () {
+              Navigator.pop(ctx);
+              _delete(t);
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _dayGroup(DateTime t) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final day = DateTime(t.year, t.month, t.day);
+    final age = today.difference(day).inDays;
+    if (age <= 0) return 'Today';
+    if (age == 1) return 'Yesterday';
+    if (age <= 6) return 'This week';
+    return 'Earlier';
+  }
+
+  IconData _modelIcon(ChatThread t) {
+    final type = t.modelType.toLowerCase();
+    if (type.contains('external') || t.modelId.startsWith('external::')) {
+      return Icons.auto_awesome_rounded;
+    }
+    if (type.contains('tune') || type.contains('lora') || type.contains('fine')) {
+      return Icons.tune_rounded;
+    }
+    return Icons.smart_toy_rounded;
+  }
+
+  Widget _threadCard(ChatThread t) {
+    final scheme = context.colors;
+    final modelLabel = t.modelId.isEmpty ? null : _prettyModel(t.modelId);
+    return GestureDetector(
+      onLongPress: () => _showThreadActions(t),
+      child: StudioCard(
+        onTap: () => _openThread(t),
+        padding: const EdgeInsets.fromLTRB(14, 12, 6, 12),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: scheme.primary.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Icon(_modelIcon(t), size: 20, color: scheme.primary),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    t.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5),
+                  ),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      if (modelLabel != null) ...[
+                        Flexible(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: scheme.primary.withValues(alpha: 0.08),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              modelLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: scheme.onSurface.withValues(alpha: 0.65),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      Text(
+                        Fmt.relTime(t.updatedAtDate),
+                        style: TextStyle(fontSize: 12, color: scheme.onSurface.withValues(alpha: 0.52)),
+                      ),
+                      if (t.archived) ...[
+                        const SizedBox(width: 6),
+                        const StatusPill(label: 'Archived', color: StudioColors.warning),
+                      ],
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              icon: Icon(Icons.more_horiz_rounded, size: 20, color: scheme.onSurface.withValues(alpha: 0.45)),
+              onPressed: () => _showThreadActions(t),
+              visualDensity: VisualDensity.compact,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     super.build(context);
     final scheme = context.colors;
+    final appState = context.watch<AppState>();
+    final offline = appState.api == null || !appState.connected;
     final loaded = _models.where((m) => m.loaded).toList();
     final archivedCount = _threads.where((t) => t.archived).length;
     final shown = _threads.where((t) {
@@ -147,168 +311,219 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
       return t.title.toLowerCase().contains(_filter.toLowerCase());
     }).toList();
 
+    final groups = <String, List<ChatThread>>{};
+    for (final t in shown) {
+      groups.putIfAbsent(_dayGroup(t.updatedAtDate), () => []).add(t);
+    }
+
+    final String subtitle;
+    if (_loading) {
+      subtitle = 'Loading chats…';
+    } else if (offline) {
+      subtitle = _threads.isEmpty ? 'Offline' : '${_threads.length} conversations · offline';
+    } else if (_threads.isEmpty) {
+      subtitle = 'Your Studio chats';
+    } else if (_threads.length == 1) {
+      subtitle = '1 conversation';
+    } else {
+      subtitle = '${_threads.length} conversations';
+    }
+
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Chat'),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: FilledButton.tonalIcon(
-              onPressed: () => _openThread(null),
-              icon: const Icon(Icons.add_rounded, size: 18),
-              label: const Text('New chat'),
-              style: FilledButton.styleFrom(minimumSize: const Size(0, 38), padding: const EdgeInsets.symmetric(horizontal: 12)),
-            ),
-          ),
-        ],
-      ),
-      body: RefreshIndicator(
-        onRefresh: _refresh,
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-          children: [
-            LoadedModelStrip(models: _models, onTap: () => _openThread(null)),
-            if (loaded.isEmpty && !_loading && _error == null)
-              StudioCard(
-                padding: const EdgeInsets.all(14),
-                child: Row(
-                  children: [
-                    Icon(Icons.info_outline_rounded, size: 19, color: scheme.primary),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'No local model is loaded. Load one on the Models tab, or pick a provider model inside a chat.',
-                        style: TextStyle(fontSize: 12.5, height: 1.4, color: scheme.onSurface.withValues(alpha: 0.7)),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            if (_threads.length > 2) ...[
-              const SizedBox(height: 10),
-              TextField(
-                onChanged: (v) => setState(() => _filter = v),
-                decoration: const InputDecoration(
-                  hintText: 'Search chats',
-                  prefixIcon: Icon(Icons.search_rounded, size: 20),
-                  isDense: true,
-                ),
-              ),
-            ],
-            if (archivedCount > 0) ...[
-              const SizedBox(height: 10),
-              SegmentedButton<bool>(
-                segments: [
-                  const ButtonSegment(value: false, label: Text('Active'), icon: Icon(Icons.forum_outlined, size: 15)),
-                  ButtonSegment(value: true, label: Text('Archived ($archivedCount)'), icon: const Icon(Icons.archive_outlined, size: 15)),
-                ],
-                selected: {_showArchived},
-                onSelectionChanged: (v) => setState(() => _showArchived = v.first),
-              ),
-            ],
-            SectionHeader(_showArchived ? 'Archived chats' : 'Recent chats'),
-            if (_loading)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 48),
-                child: Center(child: CircularProgressIndicator()),
-              )
-            else if (_error != null)
-              ErrorBox(_error!, onRetry: _refresh)
-            else if (shown.isEmpty)
-              EmptyState(
-                icon: Icons.forum_rounded,
-                title: _threads.isEmpty ? 'No chats yet' : _showArchived ? 'No archived chats' : 'No matches',
-                message: _threads.isEmpty ? 'Start a conversation with a local model.' : null,
-                action: _threads.isEmpty
-                    ? FilledButton.icon(
-                        onPressed: () => _openThread(null),
-                        icon: const Icon(Icons.add_rounded, size: 18),
-                        label: const Text('New chat'),
-                      )
-                    : null,
-              )
-            else
-              for (final t in shown)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: StudioCard(
-                    onTap: () => _openThread(t),
-                    padding: const EdgeInsets.fromLTRB(14, 12, 6, 12),
-                    child: Row(
+      body: SafeArea(
+        child: RefreshIndicator(
+          onRefresh: _refresh,
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+            children: [
+              // Branded in-body header.
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  const StudioMark(size: 44),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        Container(
-                          width: 38,
-                          height: 38,
-                          decoration: BoxDecoration(
-                            color: scheme.primary.withValues(alpha: 0.11),
-                            borderRadius: BorderRadius.circular(11),
-                          ),
-                          child: Icon(Icons.chat_bubble_outline_rounded, size: 18, color: scheme.primary),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                t.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5),
-                              ),
-                              const SizedBox(height: 3),
-                              Text(
-                                [
-                                  if (t.modelId.isNotEmpty) _prettyModel(t.modelId),
-                                  Fmt.relTime(t.updatedAtDate),
-                                ].join(' · '),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(fontSize: 12, color: scheme.onSurface.withValues(alpha: 0.52)),
-                              ),
-                            ],
+                        Text(
+                          'UNSLOTH STUDIO',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.8,
+                            color: scheme.onSurface.withValues(alpha: 0.55),
                           ),
                         ),
-                        PopupMenuButton<String>(
-                          icon: Icon(Icons.more_vert_rounded, size: 19, color: scheme.onSurface.withValues(alpha: 0.45)),
-                          onSelected: (v) {
-                            if (v == 'rename') _rename(t);
-                            if (v == 'fork') _fork(t);
-                            if (v == 'archive') _toggleArchive(t);
-                            if (v == 'delete') _delete(t);
-                          },
-                          itemBuilder: (_) => [
-                            const PopupMenuItem(
-                              value: 'rename',
-                              child: Row(children: [Icon(Icons.edit_outlined, size: 18), SizedBox(width: 10), Text('Rename')]),
-                            ),
-                            const PopupMenuItem(
-                              value: 'fork',
-                              child: Row(children: [Icon(Icons.fork_right_rounded, size: 18), SizedBox(width: 10), Text('Fork')]),
-                            ),
-                            PopupMenuItem(
-                              value: 'archive',
-                              child: Row(children: [
-                                Icon(t.archived ? Icons.unarchive_outlined : Icons.archive_outlined, size: 18),
-                                const SizedBox(width: 10),
-                                Text(t.archived ? 'Restore' : 'Archive'),
-                              ]),
-                            ),
-                            const PopupMenuItem(
-                              value: 'delete',
-                              child: Row(children: [
-                                Icon(Icons.delete_outline_rounded, size: 18, color: StudioColors.danger),
-                                SizedBox(width: 10),
-                                Text('Delete'),
-                              ]),
-                            ),
-                          ],
+                        const SizedBox(height: 2),
+                        const Text(
+                          'Chat',
+                          style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700, letterSpacing: -0.4),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12.5, color: scheme.onSurface.withValues(alpha: 0.55)),
                         ),
                       ],
                     ),
                   ),
+                  const SizedBox(width: 12),
+                  FilledButton.icon(
+                    onPressed: () => _openThread(null),
+                    icon: const Icon(Icons.add_rounded, size: 18),
+                    label: const Text('New chat'),
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(0, 40),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                    ),
+                  ),
+                ],
+              ),
+              if (offline && !_loading && _error == null) ...[
+                const SizedBox(height: 14),
+                StudioCard(
+                  padding: const EdgeInsets.all(12),
+                  color: StudioColors.warning.withValues(alpha: 0.08),
+                  borderColor: StudioColors.warning.withValues(alpha: 0.25),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.wifi_off_rounded, size: 18, color: StudioColors.warning),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'You’re offline. Chats will refresh when the Studio server is reachable.',
+                          style: TextStyle(fontSize: 12.5, height: 1.4, color: scheme.onSurface.withValues(alpha: 0.7)),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-          ],
+              ],
+              const SizedBox(height: 14),
+              LoadedModelStrip(models: _models, onTap: () => _openThread(null)),
+              if (loaded.isEmpty && !_loading && _error == null)
+                StudioCard(
+                  padding: const EdgeInsets.all(14),
+                  child: Row(
+                    children: [
+                      Icon(Icons.info_outline_rounded, size: 19, color: scheme.primary),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'No local model is loaded. Load one on the Models tab, or pick a provider model inside a chat.',
+                          style: TextStyle(fontSize: 12.5, height: 1.4, color: scheme.onSurface.withValues(alpha: 0.7)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: _searchController,
+                onChanged: (v) => setState(() => _filter = v),
+                decoration: InputDecoration(
+                  hintText: 'Search chats',
+                  prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                  suffixIcon: _filter.isEmpty
+                      ? null
+                      : IconButton(
+                          icon: const Icon(Icons.close_rounded, size: 18),
+                          onPressed: () {
+                            _searchController.clear();
+                            setState(() => _filter = '');
+                          },
+                        ),
+                  isDense: true,
+                  filled: true,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide(color: scheme.outlineVariant),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide(color: scheme.outlineVariant),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide(color: scheme.primary, width: 1.6),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              SegmentedButton<bool>(
+                segments: [
+                  const ButtonSegment(value: false, label: Text('Active'), icon: Icon(Icons.forum_outlined, size: 15)),
+                  ButtonSegment(
+                    value: true,
+                    label: Text(archivedCount > 0 ? 'Archived ($archivedCount)' : 'Archived'),
+                    icon: const Icon(Icons.archive_outlined, size: 15),
+                  ),
+                ],
+                selected: {_showArchived},
+                onSelectionChanged: (v) => setState(() => _showArchived = v.first),
+              ),
+              if (_loading)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 48),
+                  child: Center(child: CircularProgressIndicator()),
+                )
+              else if (_error != null)
+                ErrorBox(_error!, onRetry: _refresh)
+              else if (shown.isEmpty)
+                if (_threads.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.all(32),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const StudioMark(size: 64),
+                        const SizedBox(height: 16),
+                        const Text('No chats yet', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Start a conversation with a local model.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(fontSize: 13, height: 1.4, color: scheme.onSurface.withValues(alpha: 0.6)),
+                        ),
+                        const SizedBox(height: 16),
+                        FilledButton.icon(
+                          onPressed: () => _openThread(null),
+                          icon: const Icon(Icons.add_rounded, size: 18),
+                          label: const Text('New chat'),
+                        ),
+                      ],
+                    ),
+                  )
+                else if (_filter.trim().isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 36),
+                    child: Center(
+                      child: Text(
+                        'No chats match “$_filter”',
+                        style: TextStyle(fontSize: 13.5, color: scheme.onSurface.withValues(alpha: 0.55)),
+                      ),
+                    ),
+                  )
+                else
+                  EmptyState(
+                    icon: _showArchived ? Icons.archive_outlined : Icons.forum_rounded,
+                    title: _showArchived ? 'No archived chats' : 'No active chats',
+                  )
+              else
+                for (final entry in groups.entries) ...[
+                  SectionHeader(entry.key, trailing: '${entry.value.length}'),
+                  for (final t in entry.value)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: _threadCard(t),
+                    ),
+                ],
+            ],
+          ),
         ),
       ),
     );
@@ -317,7 +532,10 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
 
 String _prettyModel(String id) {
   // Studio stores some ids as external::<host>::<model>
-  final parts = id.split('::');
-  final leaf = parts.last;
-  return leaf.length > 34 ? '${leaf.substring(0, 32)}…' : leaf;
+  final leaf = id.contains('::') ? id.split('::').last : id.split('/').last;
+  var decoded = leaf;
+  try {
+    decoded = Uri.decodeComponent(leaf);
+  } catch (_) {}
+  return decoded.length > 30 ? '${decoded.substring(0, 28)}…' : decoded;
 }
