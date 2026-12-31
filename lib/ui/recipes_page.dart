@@ -208,6 +208,7 @@ class _RecipesPageState extends State<RecipesPage> {
     }
     if (!mounted) return;
     await showStudioSheet<void>(
+      scroll: true,
       context: context,
       builder: (_) => _RecipeDetailSheet(recipe: detail),
     );

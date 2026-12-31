@@ -574,6 +574,10 @@ Future<T?> showStudioSheet<T>({
   required BuildContext context,
   required WidgetBuilder builder,
   bool isScrollControlled = true,
+  /// Wrap the sheet body in a scroll view so it never overflows when the
+  /// keyboard shrinks the available height (landscape phones especially).
+  /// Only for Column-based sheets — not sheets that rely on Expanded/ListView.
+  bool scroll = false,
 }) {
   return showModalBottomSheet<T>(
     context: context,
@@ -581,7 +585,7 @@ Future<T?> showStudioSheet<T>({
     useSafeArea: true,
     builder: (ctx) => Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
-      child: builder(ctx),
+      child: scroll ? SingleChildScrollView(child: builder(ctx)) : builder(ctx),
     ),
   );
 }

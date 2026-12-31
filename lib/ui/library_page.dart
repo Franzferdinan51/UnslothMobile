@@ -148,6 +148,7 @@ class _LibraryPageState extends State<LibraryPage> with AutomaticKeepAliveClient
     final api = context.read<AppState>().api!;
     final id = _str(item, 'id');
     await showStudioSheet<void>(
+      scroll: true,
       context: context,
       builder: (_) => _LibraryDetailSheet(
         item: item,
@@ -183,7 +184,7 @@ class _LibraryPageState extends State<LibraryPage> with AutomaticKeepAliveClient
   Widget build(BuildContext context) {
     super.build(context);
     return Scaffold(
-      appBar: const AppBar(title: Text('Library')),
+      appBar: AppBar(title: const Text('Library')),
       body: Column(
         children: [
           Padding(
@@ -271,7 +272,7 @@ class _LibraryCard extends StatelessWidget {
               width: double.infinity,
               child: showThumb
                   ? Image.network(
-                      '${api!.baseUrl}/api/library/items/thumbnail?id=${Uri.encodeQueryComponent(_str(item, 'id'))}',
+                      '${api.baseUrl}/api/library/items/thumbnail?id=${Uri.encodeQueryComponent(_str(item, 'id'))}',
                       headers: {'Authorization': 'Bearer ${api.token}'},
                       fit: BoxFit.cover,
                       errorBuilder: (_, _, _) => _thumbFallback(scheme, type),
@@ -334,6 +335,7 @@ class _LibraryDetailSheet extends StatelessWidget {
     final media = item['media'] is Map ? Map<String, dynamic>.from(item['media'] as Map) : <String, dynamic>{};
     final audio = item['audio'] is Map ? Map<String, dynamic>.from(item['audio'] as Map) : <String, dynamic>{};
     final duration = _num(media, 'durationS') ?? _num(audio, 'durationS');
+    final size = _num(item, 'sizeBytes');
     final model = _str(audio, 'model').isNotEmpty ? _str(audio, 'model') : _str(item, 'model');
     return Padding(
       padding: const EdgeInsets.fromLTRB(18, 0, 18, 24),
@@ -347,7 +349,7 @@ class _LibraryDetailSheet extends StatelessWidget {
           ),
           const SizedBox(height: 10),
           KVRow('Type', _itemType(item)),
-          KVRow('Size', _num(item, 'sizeBytes') != null ? Fmt.bytes(_num(item, 'sizeBytes')!) : '—'),
+          KVRow('Size', size != null ? Fmt.bytes(size) : '—'),
           if (duration != null) KVRow('Duration', Fmt.duration(duration)),
           if (model.isNotEmpty) KVRow('Model', model),
           if (_str(media, 'prompt').isNotEmpty) KVRow('Prompt', _str(media, 'prompt')),

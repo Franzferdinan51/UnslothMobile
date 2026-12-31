@@ -21,6 +21,7 @@ class ModelsPage extends StatefulWidget {
 class _ModelsPageState extends State<ModelsPage> with AutomaticKeepAliveClientMixin {
   int _tab = 0;
   List<ModelInfo> _models = [];
+  List<StudioProvider> _providers = [];
   List<Map<String, dynamic>> _downloads = [];
   List<Map<String, dynamic>> _results = [];
   bool _loading = true;
@@ -83,6 +84,7 @@ class _ModelsPageState extends State<ModelsPage> with AutomaticKeepAliveClientMi
         _loading = false;
         _error = null;
       });
+      await _loadProviders();
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -90,6 +92,18 @@ class _ModelsPageState extends State<ModelsPage> with AutomaticKeepAliveClientMi
         _error = e.toString();
       });
     }
+  }
+
+  /// External providers are best-effort: a failure here must not hide the
+  /// installed models, so keep whatever providers we already have.
+  Future<void> _loadProviders() async {
+    final api = context.read<AppState>().api;
+    if (api == null || !mounted) return;
+    try {
+      final providers = await api.providers();
+      if (!mounted) return;
+      setState(() => _providers = providers);
+    } catch (_) {}
   }
 
   Future<void> _toggleLoad(ModelInfo m) async {
@@ -166,6 +180,7 @@ class _ModelsPageState extends State<ModelsPage> with AutomaticKeepAliveClientMi
     final id = (repo['id'] ?? '').toString();
     final isGguf = id.toLowerCase().contains('gguf');
     await showStudioSheet<void>(
+      scroll: true,
       context: context,
       builder: (_) => _RepoSheet(
         repoId: id,
@@ -230,10 +245,10 @@ class _ModelsPageState extends State<ModelsPage> with AutomaticKeepAliveClientMi
 
   Widget _buildInstalled() {
     if (_loading) return const Center(child: CircularProgressIndicator());
-    if (_error != null) {
+    if (_error != null && _models.isEmpty && _providers.isEmpty) {
       return Padding(padding: const EdgeInsets.all(16), child: ErrorBox(_error!, onRetry: _refresh));
     }
-    if (_models.isEmpty) {
+    if (_models.isEmpty && _providers.isEmpty) {
       return EmptyState(
         icon: Icons.inventory_2_outlined,
         title: 'No models installed',
@@ -246,16 +261,47 @@ class _ModelsPageState extends State<ModelsPage> with AutomaticKeepAliveClientMi
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
         children: [
-          const SectionHeader('On this server'),
-          for (final m in _models)
+          if (_models.isNotEmpty) ...[
+            const SectionHeader('On this server'),
+            for (final m in _models)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: _ModelCard(
+                  model: m,
+                  busy: _busyId == m.id,
+                  onToggle: () => _toggleLoad(m),
+                ),
+              ),
+          ] else
             Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: _ModelCard(
-                model: m,
-                busy: _busyId == m.id,
-                onToggle: () => _toggleLoad(m),
+              padding: const EdgeInsets.only(top: 8, bottom: 2),
+              child: Text(
+                'No models installed on this server.',
+                style: TextStyle(fontSize: 12.5, color: context.colors.onSurface.withValues(alpha: 0.55)),
               ),
             ),
+          const SectionHeader('External providers'),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
+            child: Text(
+              'Models served by an external provider run on that provider’s endpoint, not on this Studio server.',
+              style: TextStyle(fontSize: 11.5, color: context.colors.onSurface.withValues(alpha: 0.5)),
+            ),
+          ),
+          if (_providers.isEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Text(
+                'No external providers saved.',
+                style: TextStyle(fontSize: 12.5, color: context.colors.onSurface.withValues(alpha: 0.55)),
+              ),
+            )
+          else
+            for (final p in _providers)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: _ProviderCard(provider: p),
+              ),
         ],
       ),
     );
@@ -466,6 +512,106 @@ class _ModelCard extends StatelessWidget {
               ),
             ],
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Read-only card for a saved external provider (OpenRouter, OpenAI, a
+/// Custom / LM Studio endpoint, …). Its models run on the provider's
+/// endpoint, so there is no Load button — just the model ids it serves.
+class _ProviderCard extends StatelessWidget {
+  final StudioProvider provider;
+
+  const _ProviderCard({required this.provider});
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colors;
+    final name = provider.displayName.isNotEmpty ? provider.displayName : provider.providerType;
+    final meta = <String>[
+      if (provider.providerType.isNotEmpty) provider.providerType,
+      if (provider.apiType.isNotEmpty) provider.apiType,
+      if (provider.authStatus.isNotEmpty) 'auth: ${provider.authStatus}',
+      provider.hasApiKey ? 'API key saved' : 'No API key',
+    ];
+    return StudioCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      name,
+                      style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, height: 1.25),
+                    ),
+                    if (provider.baseUrl.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        provider.baseUrl,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 11, color: scheme.onSurface.withValues(alpha: 0.45)),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              StatusPill(
+                label: provider.isEnabled ? 'Enabled' : 'Disabled',
+                color: provider.isEnabled ? StudioColors.success : StudioColors.warning,
+              ),
+            ],
+          ),
+          if (meta.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Text(
+              meta.join('   ·   '),
+              style: TextStyle(fontSize: 11.5, color: scheme.onSurface.withValues(alpha: 0.55)),
+            ),
+          ],
+          const SizedBox(height: 12),
+          if (provider.models.isEmpty)
+            Text(
+              'No models reported by this provider.',
+              style: TextStyle(fontSize: 12.5, color: scheme.onSurface.withValues(alpha: 0.55)),
+            )
+          else ...[
+            Text(
+              '${provider.models.length} model${provider.models.length == 1 ? '' : 's'} served',
+              style: TextStyle(fontSize: 11.5, color: scheme.onSurface.withValues(alpha: 0.55)),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final model in provider.models)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: scheme.onSurface.withValues(alpha: 0.06),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      model,
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                        color: scheme.onSurface.withValues(alpha: 0.65),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
         ],
       ),
     );

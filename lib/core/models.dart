@@ -606,3 +606,122 @@ class ApiKeyItem {
         active: j['is_active'] == true,
       );
 }
+
+/// A saved external provider configured in Studio (OpenRouter, OpenAI, Anthropic,
+/// or a Custom endpoint such as LM Studio / Ollama / any OpenAI-compatible URL).
+class StudioProvider {
+  final String id;
+  final String providerType;
+  final String displayName;
+  final String baseUrl;
+  final String apiType;
+  final bool isEnabled;
+  final String authStatus;
+  final bool hasApiKey;
+  final List<String> models;
+
+  StudioProvider({
+    required this.id,
+    required this.providerType,
+    required this.displayName,
+    required this.baseUrl,
+    required this.apiType,
+    required this.isEnabled,
+    required this.authStatus,
+    required this.hasApiKey,
+    required this.models,
+  });
+
+  factory StudioProvider.fromJson(Map<String, dynamic> j) {
+    final ms = <String>[];
+    dynamic raw = j['models'];
+    if (raw is List) {
+      for (final m in raw) {
+        if (m is String && m.trim().isNotEmpty) ms.add(m.trim());
+      }
+    }
+    return StudioProvider(
+      id: _asString(j['id']),
+      providerType: _asString(j['provider_type'], 'custom'),
+      displayName: _asString(j['display_name'], _asString(j['provider_type'], 'Provider')),
+      baseUrl: _asString(j['base_url']),
+      apiType: _asString(j['api_type'], 'chat_completions'),
+      isEnabled: j['is_enabled'] == true,
+      authStatus: _asString(j['auth_status'], 'disconnected'),
+      hasApiKey: j['has_api_key'] == true,
+      models: ms,
+    );
+  }
+
+  bool get isCustom => providerType == 'custom';
+}
+
+/// A model served by an external provider instead of this Studio host.
+///
+/// Studio addresses these with a synthetic thread model id of the form
+/// `external::<providerId>::<urlEncoded model>` and a chat completion carries
+/// `provider_id` / `provider_type` / `external_model` alongside the model name —
+/// nothing is loaded or downloaded on the Studio host.
+class ExternalModel {
+  final String providerId;
+  final String providerType;
+  final String providerName;
+  final String providerBaseUrl;
+  final String apiType;
+  final String model;
+
+  const ExternalModel({
+    required this.providerId,
+    required this.providerType,
+    required this.providerName,
+    required this.providerBaseUrl,
+    this.apiType = 'chat_completions',
+    required this.model,
+  });
+
+  factory ExternalModel.fromProvider(StudioProvider p, String model) => ExternalModel(
+        providerId: p.id,
+        providerType: p.providerType,
+        providerName: p.displayName,
+        providerBaseUrl: p.baseUrl,
+        apiType: p.apiType,
+        model: model,
+      );
+
+  static const _prefix = 'external::';
+
+  String get threadModelId => '$_prefix$providerId::${Uri.encodeComponent(model)}';
+
+  String get shortName => model.length > 42 ? '${model.substring(0, 40)}…' : model;
+
+  /// Parses a Studio thread `modelId` such as `external::<pid>::<model>`.
+  static ExternalModel? tryParse(String modelId) {
+    if (!modelId.startsWith(_prefix)) return null;
+    final rest = modelId.substring(_prefix.length);
+    final i = rest.indexOf('::');
+    if (i <= 0) return null;
+    final pid = rest.substring(0, i);
+    var raw = rest.substring(i + 2);
+    try {
+      raw = Uri.decodeComponent(raw);
+    } catch (_) {}
+    if (raw.isEmpty) return null;
+    return ExternalModel(
+      providerId: pid,
+      providerType: 'custom',
+      providerName: 'Provider',
+      providerBaseUrl: '',
+      model: raw,
+    );
+  }
+
+  /// Same model, filled in with the provider's display name / type / URL.
+  ExternalModel withProvider(StudioProvider p) => ExternalModel(
+        providerId: providerId.isEmpty ? p.id : providerId,
+        providerType: p.providerType,
+        providerName: p.displayName,
+        providerBaseUrl: p.baseUrl,
+        apiType: p.apiType,
+        model: model,
+      );
+}

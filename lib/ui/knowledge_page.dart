@@ -139,6 +139,7 @@ class _KnowledgePageState extends State<KnowledgePage> {
   Future<void> _create() async {
     final result = await showStudioSheet<Map<String, dynamic>>(
       context: context,
+      scroll: true,
       builder: (_) => const _CreateKbSheet(),
     );
     if (result != null && mounted) {

@@ -114,8 +114,8 @@ class _CharactersPageState extends State<CharactersPage> with AutomaticKeepAlive
       final results = await Future.wait([api.fetchPersonas(), api.fetchCharacters()]);
       if (!mounted) return;
       setState(() {
-        _personas = results[0] as List<Map<String, dynamic>>;
-        _characters = results[1] as List<Map<String, dynamic>>;
+        _personas = results[0];
+        _characters = results[1];
         _loading = false;
         _error = null;
       });
@@ -193,6 +193,7 @@ class _CharactersPageState extends State<CharactersPage> with AutomaticKeepAlive
 
   void _openPersona(Map<String, dynamic> p) {
     showStudioSheet<void>(
+      scroll: true,
       context: context,
       builder: (_) => _PersonaSheet(persona: p, onDelete: () => _deletePersona(p)),
     );
@@ -200,6 +201,7 @@ class _CharactersPageState extends State<CharactersPage> with AutomaticKeepAlive
 
   void _openCharacter(Map<String, dynamic> c) {
     showStudioSheet<void>(
+      scroll: true,
       context: context,
       builder: (_) => _CharacterSheet(
         character: c,
@@ -213,7 +215,7 @@ class _CharactersPageState extends State<CharactersPage> with AutomaticKeepAlive
   Widget build(BuildContext context) {
     super.build(context);
     return Scaffold(
-      appBar: const AppBar(title: Text('Characters')),
+      appBar: AppBar(title: const Text('Characters')),
       body: Column(
         children: [
           Padding(
@@ -297,17 +299,16 @@ class _AvatarCircle extends StatelessWidget {
   final String url;
   final String token;
   final String name;
-  final double size;
 
-  const _AvatarCircle({required this.url, required this.token, required this.name, this.size = 44});
+  const _AvatarCircle({required this.url, required this.token, required this.name});
 
   @override
   Widget build(BuildContext context) {
     final scheme = context.colors;
     return ClipOval(
       child: SizedBox(
-        width: size,
-        height: size,
+        width: 44,
+        height: 44,
         child: Image.network(
           url,
           headers: {'Authorization': 'Bearer $token'},
@@ -324,7 +325,7 @@ class _AvatarCircle extends StatelessWidget {
       alignment: Alignment.center,
       child: Text(
         name.isEmpty ? '?' : name[0].toUpperCase(),
-        style: TextStyle(fontSize: size * 0.42, fontWeight: FontWeight.w700, color: scheme.primary),
+        style: TextStyle(fontSize: 44 * 0.42, fontWeight: FontWeight.w700, color: scheme.primary),
       ),
     );
   }

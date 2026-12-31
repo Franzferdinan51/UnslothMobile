@@ -71,6 +71,7 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
     final name = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         title: const Text('Rename chat'),
         content: TextField(controller: controller, autofocus: true),
         actions: [
@@ -176,7 +177,7 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        'No model is loaded. Pick one on the Models tab and load it before chatting.',
+                        'No local model is loaded. Load one on the Models tab, or pick a provider model inside a chat.',
                         style: TextStyle(fontSize: 12.5, height: 1.4, color: scheme.onSurface.withValues(alpha: 0.7)),
                       ),
                     ),

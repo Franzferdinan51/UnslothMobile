@@ -60,6 +60,7 @@ class _SettingsPageState extends State<SettingsPage> with AutomaticKeepAliveClie
     final name = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         title: const Text('Create API key'),
         content: TextField(
           controller: controller,
@@ -185,8 +186,8 @@ class _SettingsPageState extends State<SettingsPage> with AutomaticKeepAliveClie
                 const Text('Palette', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
                 const SizedBox(height: 10),
                 Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
+                  spacing: 8,
+                  runSpacing: 12,
                   children: [
                     for (final p in studioPalettes)
                       _PaletteDot(
@@ -402,14 +403,15 @@ class _PaletteDot extends StatelessWidget {
           ),
           const SizedBox(height: 5),
           SizedBox(
-            width: 62,
+            width: 64,
             child: Text(
               palette.name,
               textAlign: TextAlign.center,
-              maxLines: 1,
+              maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 10.5,
+                fontSize: 10,
+                height: 1.15,
                 fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                 color: context.colors.onSurface.withValues(alpha: selected ? 0.9 : 0.55),
               ),

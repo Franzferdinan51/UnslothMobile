@@ -136,8 +136,8 @@ class _LiveTabState extends State<_LiveTab> {
         title: const Text('Stop training?'),
         content: const Text('Stop and save keeps a checkpoint you can resume from. Cancel training discards it.'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, 'keep'), child: const Text('Continue training')),
-          TextButton(onPressed: () => Navigator.pop(ctx, 'discard'), child: const Text('Cancel training')),
+          TextButton(onPressed: () => Navigator.pop(ctx, 'keep'), child: const Text('Keep going')),
+          TextButton(onPressed: () => Navigator.pop(ctx, 'discard'), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(ctx, 'save'), child: const Text('Stop and save')),
         ],
       ),
@@ -679,8 +679,9 @@ class _NewRunTabState extends State<_NewRunTab> with AutomaticKeepAliveClientMix
   Future<void> _pickModel() async {
     await _ensureChoices();
     if (!mounted) return;
-    final m = await showModelPicker(context, loadOnPick: false);
-    if (m != null) setState(() => _modelController.text = m.id);
+    // Training needs local weights, so only local models are offered here.
+    final m = await showModelPicker(context, loadOnPick: false, localOnly: true);
+    if (m?.local != null) setState(() => _modelController.text = m!.local!.id);
   }
 
   @override

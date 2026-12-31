@@ -28,6 +28,10 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
   ChatThread? _thread;
   List<ChatMessage> _messages = [];
   ModelInfo? _active;
+  /// Set when the chat targets a model served by an external provider
+  /// (OpenRouter, OpenAI, a Custom / LM Studio endpoint…). Such models are
+  /// never loaded on this host — Studio forwards the request to the provider.
+  ExternalModel? _external;
   bool _loading = true;
   bool _sending = false;
   bool _stopRequested = false;
@@ -39,6 +43,10 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
   int? _maxTokens;
   String _systemPrompt = '';
   bool _thinking = true;
+
+  bool get _hasModel => _external != null || _active != null;
+  String get _modelLabel => _external?.shortName ?? _active?.shortName ?? '';
+  String get _threadModelId => _external?.threadModelId ?? _active?.id ?? '';
 
   @override
   void initState() {
@@ -65,12 +73,30 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
     }
     try {
       final models = await api.models();
+      var providers = <StudioProvider>[];
+      try {
+        providers = await api.providers();
+      } catch (_) {}
       final msgs = _thread == null ? <ChatMessage>[] : await api.messages(_thread!.id);
       final loaded = models.where((m) => m.loaded).toList();
+      // A thread keeps pointing at the model it used: a local id, or Studio's
+      // synthetic external::<providerId>::<model> for provider-served models.
+      final tid = _thread?.modelId ?? '';
+      ExternalModel? ext;
+      ModelInfo? active;
+      final parsed = ExternalModel.tryParse(tid);
+      if (parsed != null) {
+        final p = providers.where((p) => p.id == parsed.providerId).firstOrNull;
+        ext = p == null ? parsed : parsed.withProvider(p);
+      } else if (tid.isNotEmpty) {
+        active = models.where((m) => m.id == tid).firstOrNull;
+      }
+      if (ext == null) active ??= (loaded.isEmpty ? null : loaded.first);
       if (!mounted) return;
       setState(() {
         _messages = msgs;
-        _active = loaded.isEmpty ? null : loaded.first;
+        _external = ext;
+        _active = ext == null ? active : null;
         _loading = false;
         _error = null;
       });
@@ -101,9 +127,22 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
   }
 
   Future<void> _pickModel() async {
-    final m = await showModelPicker(context, currentId: _active?.id);
-    if (m == null || !mounted) return;
-    setState(() => _active = m);
+    final c = await showModelPicker(
+      context,
+      currentId: _external?.threadModelId ?? _active?.id,
+    );
+    if (c == null || !mounted) return;
+    setState(() {
+      _external = c.external;
+      _active = c.local;
+    });
+    // Keep the thread's model in sync so it reopens on the same model in Studio too.
+    final t = _thread;
+    if (t != null) {
+      try {
+        await context.read<AppState>().api?.updateThreadModel(t.id, c.id);
+      } catch (_) {}
+    }
   }
 
   Future<void> _openParams() async {
@@ -200,8 +239,8 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
   Future<void> _send() async {
     final text = _input.text.trim();
     if (text.isEmpty || _sending) return;
-    if (_active == null) {
-      toast(context, 'Load a model first — tap the model chip');
+    if (!_hasModel) {
+      toast(context, 'Pick a model first — tap the model chip');
       await _pickModel();
       return;
     }
@@ -221,7 +260,7 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
 
   /// Re-run the last assistant turn (drops the previous answer first).
   Future<void> _regenerate() async {
-    if (_sending || _active == null) return;
+    if (_sending || !_hasModel) return;
     if (_messages.length < 2 || _messages.last.role != 'assistant') return;
     final api = context.read<AppState>().api!;
     setState(() {
@@ -248,7 +287,8 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
     try {
       final stream = api.chatStream(
         messages: payload,
-        model: _active?.id ?? 'default',
+        model: _active?.id ?? _external?.model ?? 'default',
+        external: _external,
         temperature: _temperature,
         topP: _topP,
         maxTokens: _maxTokens,
@@ -307,7 +347,7 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
         t = ChatThread(
           id: '__LOCALID_${_id(8)}',
           title: title,
-          modelId: _active?.id ?? '',
+          modelId: _threadModelId,
           createdAt: DateTime.now().millisecondsSinceEpoch,
           updatedAt: DateTime.now().millisecondsSinceEpoch,
         );
@@ -341,7 +381,7 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
               style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
             ),
             Text(
-              _active?.shortName ?? 'No model loaded',
+              _hasModel ? _modelLabel : 'No model loaded',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: 11.5, color: scheme.onSurface.withValues(alpha: 0.55)),
@@ -374,7 +414,8 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
                           _input.selection = TextSelection.collapsed(offset: text.length);
                           setState(() {});
                         },
-                        modelName: _active?.shortName,
+                        modelName: _hasModel ? _modelLabel : null,
+                        providerName: _external?.providerName,
                       )
                     : ListView.builder(
                         controller: _scroll,
@@ -392,7 +433,8 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
           _Composer(
             controller: _input,
             sending: _sending,
-            active: _active,
+            modelName: _hasModel ? _modelLabel : null,
+            modelReady: _hasModel,
             onPickModel: _pickModel,
             onSend: _send,
             onStop: _stop,
@@ -407,7 +449,8 @@ class _EmptyChat extends StatelessWidget {
   final VoidCallback onPick;
   final ValueChanged<String>? onSuggestion;
   final String? modelName;
-  const _EmptyChat({required this.onPick, this.onSuggestion, this.modelName});
+  final String? providerName;
+  const _EmptyChat({required this.onPick, this.onSuggestion, this.modelName, this.providerName});
 
   @override
   Widget build(BuildContext context) {
@@ -417,16 +460,18 @@ class _EmptyChat extends StatelessWidget {
       children: [
         Center(child: StudioMark(size: 54)),
         const SizedBox(height: 18),
-        const Text(
-          'Ask a local model',
+        Text(
+          providerName != null ? 'Ask a provider model' : 'Ask a local model',
           textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
+          style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
         ),
         const SizedBox(height: 6),
         Text(
-          modelName == null
-              ? 'Pick a model to load on your Studio server, then start typing.'
-              : 'Running on $modelName — everything stays on your machine.',
+          providerName != null
+              ? 'Chatting with $modelName served by $providerName — no loading needed.'
+              : modelName == null
+                  ? 'Pick a local model to load on your Studio server, or a provider model, then start typing.'
+                  : 'Running on $modelName — everything stays on your machine.',
           textAlign: TextAlign.center,
           style: TextStyle(fontSize: 13, height: 1.4, color: scheme.onSurface.withValues(alpha: 0.6)),
         ),
@@ -692,7 +737,8 @@ class _ThinkingBlockState extends State<_ThinkingBlock> {
 class _Composer extends StatelessWidget {
   final TextEditingController controller;
   final bool sending;
-  final ModelInfo? active;
+  final String? modelName;
+  final bool modelReady;
   final VoidCallback onPickModel;
   final VoidCallback onSend;
   final VoidCallback onStop;
@@ -700,7 +746,8 @@ class _Composer extends StatelessWidget {
   const _Composer({
     required this.controller,
     required this.sending,
-    required this.active,
+    required this.modelName,
+    required this.modelReady,
     required this.onPickModel,
     required this.onSend,
     required this.onStop,
@@ -709,111 +756,172 @@ class _Composer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = context.colors;
+    // Short viewports (landscape phones, and anywhere the keyboard is up) cannot
+    // fit the stacked model chip row above the input, so collapse to one row.
+    // Scaffold strips viewInsets from the body's MediaQuery, so read the
+    // keyboard height straight from the view (physical px -> logical).
+    final view = View.of(context);
+    final keyboard = view.viewInsets.bottom / view.devicePixelRatio;
+    final compact = (MediaQuery.sizeOf(context).height - keyboard) < 400;
     return Container(
       decoration: BoxDecoration(
         color: context.isDark ? const Color(0xFF1C1C1C) : const Color(0xFFFEFEFD),
         border: Border(top: BorderSide(color: scheme.outlineVariant)),
       ),
-      padding: EdgeInsets.fromLTRB(12, 8, 12, 8 + MediaQuery.of(context).viewPadding.bottom * 0.2),
+      padding: EdgeInsets.fromLTRB(
+        12,
+        compact ? 4 : 8,
+        12,
+        (compact ? 4 : 8) + MediaQuery.of(context).viewPadding.bottom * 0.2,
+      ),
       child: SafeArea(
         top: false,
         child: Column(
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: InkWell(
-                    onTap: onPickModel,
-                    borderRadius: BorderRadius.circular(9),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            width: 7,
-                            height: 7,
-                            decoration: BoxDecoration(
-                              color: active != null ? StudioColors.success : scheme.outline,
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                          const SizedBox(width: 7),
-                          Flexible(
-                            child: Text(
-                              active?.shortName ?? 'Select a model',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                                color: scheme.onSurface.withValues(alpha: 0.8),
-                              ),
-                            ),
-                          ),
-                          Icon(Icons.expand_more_rounded, size: 17, color: scheme.onSurface.withValues(alpha: 0.5)),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                if (sending)
-                  TextButton.icon(
-                    onPressed: onStop,
-                    icon: const Icon(Icons.stop_circle_outlined, size: 17, color: StudioColors.danger),
-                    label: const Text('Stop', style: TextStyle(color: StudioColors.danger, fontSize: 12.5)),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 2),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: controller,
-                    minLines: 1,
-                    maxLines: 5,
-                    textCapitalization: TextCapitalization.sentences,
-                    textInputAction: TextInputAction.newline,
-                    decoration: InputDecoration(
-                      hintText: 'Message the model…',
-                      filled: true,
-                      fillColor: context.isDark ? const Color(0xFF262626) : const Color(0xFFF3F3F1),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(22),
-                        borderSide: BorderSide(color: scheme.outlineVariant),
-                      ),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(22),
-                        borderSide: BorderSide(color: scheme.outlineVariant),
-                      ),
-                      focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(22),
-                        borderSide: BorderSide(color: scheme.primary.withValues(alpha: 0.7), width: 1.4),
-                      ),
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                SizedBox(
-                  width: 44,
-                  height: 44,
-                  child: FilledButton(
-                    onPressed: sending ? null : onSend,
-                    style: FilledButton.styleFrom(
-                      padding: EdgeInsets.zero,
-                      shape: const CircleBorder(),
-                      minimumSize: const Size(44, 44),
-                    ),
-                    child: Icon(sending ? Icons.hourglass_top_rounded : Icons.arrow_upward_rounded, size: 20),
-                  ),
-                ),
-              ],
-            ),
-          ],
+          mainAxisSize: MainAxisSize.min,
+          children: compact
+              ? [_compactRow(context, scheme)]
+              : [
+                  _modelRow(scheme),
+                  const SizedBox(height: 2),
+                  _inputRow(context, scheme),
+                ],
         ),
+      ),
+    );
+  }
+
+  Widget _modelRow(ColorScheme scheme) {
+    return Row(
+      children: [
+        Expanded(
+          child: InkWell(
+            onTap: onPickModel,
+            borderRadius: BorderRadius.circular(9),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(
+                      color: modelReady ? StudioColors.success : scheme.outline,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 7),
+                  Flexible(
+                    child: Text(
+                      modelName ?? 'Select a model',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: scheme.onSurface.withValues(alpha: 0.8),
+                      ),
+                    ),
+                  ),
+                  Icon(Icons.expand_more_rounded, size: 17, color: scheme.onSurface.withValues(alpha: 0.5)),
+                ],
+              ),
+            ),
+          ),
+        ),
+        if (sending)
+          TextButton.icon(
+            onPressed: onStop,
+            icon: const Icon(Icons.stop_circle_outlined, size: 17, color: StudioColors.danger),
+            label: const Text('Stop', style: TextStyle(color: StudioColors.danger, fontSize: 12.5)),
+          ),
+      ],
+    );
+  }
+
+  Widget _compactRow(BuildContext context, ColorScheme scheme) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        IconButton(
+          onPressed: onPickModel,
+          tooltip: modelName ?? 'Select a model',
+          visualDensity: VisualDensity.compact,
+          icon: Icon(
+            modelReady ? Icons.smart_toy_rounded : Icons.smart_toy_outlined,
+            size: 21,
+            color: modelReady ? scheme.primary : scheme.onSurface.withValues(alpha: 0.55),
+          ),
+        ),
+        Expanded(child: _field(context, scheme)),
+        const SizedBox(width: 6),
+        if (sending)
+          SizedBox(
+            width: 40,
+            height: 40,
+            child: IconButton(
+              onPressed: onStop,
+              padding: EdgeInsets.zero,
+              icon: const Icon(Icons.stop_circle_outlined, size: 24, color: StudioColors.danger),
+            ),
+          )
+        else
+          _sendButton(40),
+      ],
+    );
+  }
+
+  Widget _inputRow(BuildContext context, ColorScheme scheme) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        Expanded(child: _field(context, scheme)),
+        const SizedBox(width: 8),
+        _sendButton(44),
+      ],
+    );
+  }
+
+  Widget _field(BuildContext context, ColorScheme scheme) {
+    return TextField(
+      controller: controller,
+      minLines: 1,
+      maxLines: 5,
+      textCapitalization: TextCapitalization.sentences,
+      textInputAction: TextInputAction.newline,
+      decoration: InputDecoration(
+        hintText: 'Message the model…',
+        filled: true,
+        fillColor: context.isDark ? const Color(0xFF262626) : const Color(0xFFF3F3F1),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(22),
+          borderSide: BorderSide(color: scheme.outlineVariant),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(22),
+          borderSide: BorderSide(color: scheme.outlineVariant),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(22),
+          borderSide: BorderSide(color: scheme.primary.withValues(alpha: 0.7), width: 1.4),
+        ),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+      ),
+    );
+  }
+
+  Widget _sendButton(double size) {
+    return SizedBox(
+      width: size,
+      height: size,
+      child: FilledButton(
+        onPressed: sending ? null : onSend,
+        style: FilledButton.styleFrom(
+          padding: EdgeInsets.zero,
+          shape: const CircleBorder(),
+          minimumSize: Size(size, size),
+        ),
+        child: Icon(sending ? Icons.hourglass_top_rounded : Icons.arrow_upward_rounded, size: 20),
       ),
     );
   }

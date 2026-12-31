@@ -39,6 +39,7 @@ class _SettingsAdvancedPageState extends State<SettingsAdvancedPage> {
   bool _loading = true;
   final Map<String, Map<String, dynamic>> _data = {};
   final Set<String> _unavailable = {};
+  final Map<String, String> _unavailableWhy = {};
   final Map<String, String> _errors = {};
 
   @override
@@ -60,6 +61,7 @@ class _SettingsAdvancedPageState extends State<SettingsAdvancedPage> {
     } on StudioApiException catch (e) {
       if (e.status == 403 || e.status == 404) {
         _unavailable.add(key);
+        _unavailableWhy[key] = e.message;
         _data.remove(key);
       } else {
         _errors[key] = e.message;
@@ -95,6 +97,7 @@ class _SettingsAdvancedPageState extends State<SettingsAdvancedPage> {
       setState(() {
         _data[key] = j;
         _unavailable.remove(key);
+        _unavailableWhy.remove(key);
         _errors.remove(key);
       });
     } on StudioApiException catch (e) {
@@ -164,7 +167,7 @@ class _SettingsAdvancedPageState extends State<SettingsAdvancedPage> {
   }) async {
     final controller = TextEditingController(text: initial);
     String? error;
-    final result = await showStudioSheet<dynamic>(
+    final result = await showStudioSheet<dynamic>( scroll: true,
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheetState) => Padding(
@@ -279,13 +282,35 @@ class _SettingsAdvancedPageState extends State<SettingsAdvancedPage> {
     );
   }
 
-  Widget _unavailableCard(String title, IconData icon) {
+  Widget _unavailableCard(String title, IconData icon, {String? key}) {
+    final why = key == null ? null : _unavailableWhy[key];
+    // Server 403 messages read 'X requires a UI session.' / 'Backups can only be
+    // managed from the Unsloth UI, not with an API key.' — show that instead of
+    // a vague 'not available' when we have it.
+    final detail = (why != null && why.isNotEmpty) ? why : 'Not available on this server';
+    final isSession = detail.contains('UI session') || detail.contains('API key');
     return StudioCard(
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(icon, size: 18, color: context.colors.onSurface.withValues(alpha: 0.5)),
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Icon(isSession ? Icons.lock_outline_rounded : icon, size: 18, color: context.colors.onSurface.withValues(alpha: 0.5)),
+          ),
           const SizedBox(width: 10),
-          Expanded(child: Text('$title: Not available on this server', style: const TextStyle(fontSize: 13))),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 2),
+                Text(
+                  detail,
+                  style: TextStyle(fontSize: 12, height: 1.35, color: context.colors.onSurface.withValues(alpha: 0.6)),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );
@@ -359,7 +384,7 @@ class _SettingsAdvancedPageState extends State<SettingsAdvancedPage> {
     final maxCtrl = TextEditingController(text: '${_int(d['max_results']) ?? 5}');
     final blockedCtrl = TextEditingController(text: _strList(d['blocked_sites']).join(', '));
     String? error;
-    final payload = await showStudioSheet<Map<String, dynamic>>(
+    final payload = await showStudioSheet<Map<String, dynamic>>( scroll: true,
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheetState) => Padding(
@@ -444,7 +469,7 @@ class _SettingsAdvancedPageState extends State<SettingsAdvancedPage> {
   }
 
   Widget _tokenLimitCard() {
-    if (_unavailable.contains('tokenLimit')) return _unavailableCard('Token limit', Icons.token_rounded);
+    if (_unavailable.contains('tokenLimit')) return _unavailableCard('Token limit', Icons.token_rounded, key: 'tokenLimit');
     final d = _data['tokenLimit'];
     if (d == null) return _errorCard('tokenLimit', _loadAll);
     final enabled = _bool(d['enabled']);
@@ -514,7 +539,7 @@ class _SettingsAdvancedPageState extends State<SettingsAdvancedPage> {
     final localCtrl = TextEditingController(text: d['local_tokens'] == null ? '' : '${_int(d['local_tokens'])}');
     final cloudCtrl = TextEditingController(text: d['cloud_tokens'] == null ? '' : '${_int(d['cloud_tokens'])}');
     String? error;
-    final payload = await showStudioSheet<Map<String, dynamic>>(
+    final payload = await showStudioSheet<Map<String, dynamic>>( scroll: true,
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheetState) => Padding(
@@ -630,7 +655,7 @@ class _SettingsAdvancedPageState extends State<SettingsAdvancedPage> {
   }
 
   Widget _toolResultCard() {
-    if (_unavailable.contains('toolResult')) return _unavailableCard('Tool result limit', Icons.text_fields_rounded);
+    if (_unavailable.contains('toolResult')) return _unavailableCard('Tool result limit', Icons.text_fields_rounded, key: 'toolResult');
     final d = _data['toolResult'];
     if (d == null) return _errorCard('toolResult', _loadAll);
     final locked = _bool(d['locked_by_environment']);
@@ -678,7 +703,7 @@ class _SettingsAdvancedPageState extends State<SettingsAdvancedPage> {
   }
 
   Widget _uploadCard() {
-    if (_unavailable.contains('upload')) return _unavailableCard('Upload limit', Icons.upload_rounded);
+    if (_unavailable.contains('upload')) return _unavailableCard('Upload limit', Icons.upload_rounded, key: 'upload');
     final d = _data['upload'];
     if (d == null) return _errorCard('upload', _loadAll);
     return StudioCard(
@@ -726,7 +751,7 @@ class _SettingsAdvancedPageState extends State<SettingsAdvancedPage> {
   }
 
   Widget _downloadSpeedCard() {
-    if (_unavailable.contains('downloadSpeed')) return _unavailableCard('Download speed limit', Icons.download_rounded);
+    if (_unavailable.contains('downloadSpeed')) return _unavailableCard('Download speed limit', Icons.download_rounded, key: 'downloadSpeed');
     final d = _data['downloadSpeed'];
     if (d == null) return _errorCard('downloadSpeed', _loadAll);
     return StudioCard(
@@ -783,7 +808,7 @@ class _SettingsAdvancedPageState extends State<SettingsAdvancedPage> {
   }
 
   Widget _vramCard() {
-    if (_unavailable.contains('vram')) return _unavailableCard('VRAM budget', Icons.memory_rounded);
+    if (_unavailable.contains('vram')) return _unavailableCard('VRAM budget', Icons.memory_rounded, key: 'vram');
     final d = _data['vram'];
     if (d == null) return _errorCard('vram', _loadAll);
     final fraction = _num(d['fraction']);
@@ -862,7 +887,7 @@ class _SettingsAdvancedPageState extends State<SettingsAdvancedPage> {
   }
 
   Widget _lanCard() {
-    if (_unavailable.contains('lan')) return _unavailableCard('LAN access', Icons.lan_rounded);
+    if (_unavailable.contains('lan')) return _unavailableCard('LAN access', Icons.lan_rounded, key: 'lan');
     final d = _data['lan'];
     if (d == null) return _errorCard('lan', _loadAll);
     final state = _str(d['state'], 'off');
@@ -980,7 +1005,7 @@ class _SettingsAdvancedPageState extends State<SettingsAdvancedPage> {
     if (d == null) return;
     final initial = _strList(d['configured_addresses']).join(', ');
     final controller = TextEditingController(text: initial);
-    final result = await showStudioSheet<List<String>>(
+    final result = await showStudioSheet<List<String>>( scroll: true,
       context: context,
       builder: (ctx) => Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
@@ -1023,7 +1048,7 @@ class _SettingsAdvancedPageState extends State<SettingsAdvancedPage> {
   }
 
   Widget _remoteCard() {
-    if (_unavailable.contains('remote')) return _unavailableCard('Remote access', Icons.cloud_rounded);
+    if (_unavailable.contains('remote')) return _unavailableCard('Remote access', Icons.cloud_rounded, key: 'remote');
     final d = _data['remote'];
     if (d == null) return _errorCard('remote', _loadAll);
     final state = _str(d['state'], 'off');
@@ -1138,7 +1163,7 @@ class _SettingsAdvancedPageState extends State<SettingsAdvancedPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const SectionHeader('Backup'),
-          _unavailableCard('Backup settings', Icons.backup_rounded),
+          _unavailableCard('Backup settings', Icons.backup_rounded, key: 'backup'),
         ],
       );
     }
@@ -1200,7 +1225,7 @@ class _SettingsAdvancedPageState extends State<SettingsAdvancedPage> {
     final keepCtrl = TextEditingController(text: '${_int(d['keep']) ?? 7}');
     final folderCtrl = TextEditingController(text: _str(d['folder'], ''));
     String? error;
-    final payload = await showStudioSheet<Map<String, dynamic>>(
+    final payload = await showStudioSheet<Map<String, dynamic>>( scroll: true,
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheetState) => Padding(

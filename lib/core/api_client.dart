@@ -202,6 +202,27 @@ class StudioApi {
     return out;
   }
 
+  /// Saved external providers configured in Studio, each with the model ids it
+  /// serves (the Custom provider points at e.g. a local LM Studio server).
+  Future<List<StudioProvider>> providers() async {
+    final j = await get('/api/providers/');
+    final out = <StudioProvider>[];
+    if (j is List) {
+      for (final p in j) {
+        if (p is Map) out.add(StudioProvider.fromJson(Map<String, dynamic>.from(p)));
+      }
+    } else if (j is Map && j['providers'] is List) {
+      for (final p in j['providers'] as List) {
+        if (p is Map) out.add(StudioProvider.fromJson(Map<String, dynamic>.from(p)));
+      }
+    }
+    out.sort((a, b) {
+      if (a.isEnabled != b.isEnabled) return a.isEnabled ? -1 : 1;
+      return a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase());
+    });
+    return out;
+  }
+
   Future<List<HubModel>> localModels() async {
     final j = await get('/api/hub/unsloth-models');
     final out = <HubModel>[];
@@ -321,6 +342,11 @@ class StudioApi {
     await patch('/api/chat/threads/$id', {'title': title});
   }
 
+  /// Points an existing thread at a different model (local id or `external::…`).
+  Future<void> updateThreadModel(String id, String modelId) async {
+    await patch('/api/chat/threads/$id', {'modelId': modelId, 'modelType': 'base'});
+  }
+
   Future<void> deleteThread(String id) async {
     await delete('/api/chat/threads/$id');
   }
@@ -374,10 +400,14 @@ class StudioApi {
     int? maxTokens,
     String? systemPrompt,
     bool thinking = true,
+    ExternalModel? external,
   }) async* {
     final client = http.Client();
     final payload = <String, dynamic>{
-      'model': model,
+      'model': external?.model ?? model,
+      // External provider chat: Studio forwards to the provider's endpoint, so
+      // nothing is loaded or downloaded on this host.
+      if (external != null) ..._externalFields(external),
       'messages': [
         if (systemPrompt != null && systemPrompt.trim().isNotEmpty)
           {'role': 'system', 'content': systemPrompt.trim()},
@@ -612,4 +642,15 @@ class StudioApi {
     }
     return out;
   }
+}
+
+Map<String, dynamic> _externalFields(ExternalModel e) {
+  final m = <String, dynamic>{
+    'provider_id': e.providerId,
+    'provider_type': e.providerType,
+    'provider_api_type': e.apiType,
+    'external_model': e.model,
+  };
+  if (e.providerBaseUrl.isNotEmpty) m['provider_base_url'] = e.providerBaseUrl;
+  return m;
 }
