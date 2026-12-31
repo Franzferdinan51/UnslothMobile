@@ -407,25 +407,61 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
                       ),
           ),
           if (_opts.activeChips.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Wrap(
-                  spacing: 6,
-                  runSpacing: 4,
-                  children: [
-                    for (final c in _opts.activeChips)
-                      ActionChip(
-                        label: Text(c, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
-                        visualDensity: VisualDensity.compact,
-                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        padding: EdgeInsets.zero,
-                        avatar: Icon(Icons.auto_awesome_rounded, size: 13, color: scheme.primary),
-                        onPressed: _openTools,
+            SizedBox(
+              height: 30,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                itemCount: _opts.activeChips.length + 1,
+                separatorBuilder: (_, _) => const SizedBox(width: 6),
+                itemBuilder: (ctx, i) {
+                  if (i == 0) {
+                    return InkWell(
+                      borderRadius: BorderRadius.circular(20),
+                      onTap: _openTools,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: scheme.surfaceContainerHighest.withValues(alpha: 0.6),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.auto_awesome_rounded, size: 12, color: scheme.primary),
+                            const SizedBox(width: 4),
+                            Text(
+                              '${_opts.activeChips.length} on',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: scheme.onSurface.withValues(alpha: 0.7),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                  ],
-                ),
+                    );
+                  }
+                  final c = _opts.activeChips[i - 1];
+                  return InkWell(
+                    borderRadius: BorderRadius.circular(20),
+                    onTap: _openTools,
+                    child: Container(
+                      alignment: Alignment.center,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: scheme.primary.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: scheme.primary.withValues(alpha: 0.28)),
+                      ),
+                      child: Text(
+                        c,
+                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: scheme.primary),
+                      ),
+                    ),
+                  );
+                },
               ),
             ),
           _Composer(

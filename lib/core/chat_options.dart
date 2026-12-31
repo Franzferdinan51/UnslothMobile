@@ -44,11 +44,11 @@ class ChatOptions {
     this.thinking = true,
     this.reasoningEffort = 'medium',
     Set<String>? tools,
-    this.deepResearch = false,
+    this.deepResearch = true,
     this.mcpEnabled = false,
     Set<String>? mcpServerIds,
     this.permissionMode = 'auto',
-    this.searchKnowledge = false,
+    this.searchKnowledge = true,
     this.kbId,
     this.ragTopK = 5,
     this.temperature = 0.7,
@@ -58,7 +58,7 @@ class ChatOptions {
     this.repetitionPenalty = 1.0,
     this.maxTokens,
     this.seed,
-  })  : tools = tools ?? <String>{},
+  })  : tools = tools ?? <String>{'web_search', 'code_execution', 'image_generation'},
         mcpServerIds = mcpServerIds ?? <String>{};
 
   bool get hasTools =>
