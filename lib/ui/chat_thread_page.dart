@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -213,7 +214,55 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
   }
 
   /// Streams a reply for [assistant] from everything already in [_messages].
+  void _appendPart(ChatMessage m, String type, String delta) {
+    final i = m.parts.indexWhere((p) => p.type == type);
+    if (i == -1) {
+      m.parts.add(ChatPart(type, delta));
+    } else {
+      m.parts[i].text += delta;
+    }
+  }
+
+  Map<String, dynamic> _safeMap(String raw) {
+    try {
+      final j = jsonDecode(raw);
+      return j is Map ? Map<String, dynamic>.from(j) : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  String _toolCallNames(String raw) {
+    final names = <String>{};
+    try {
+      final j = jsonDecode(raw);
+      if (j is List) {
+        for (final e in j) {
+          if (e is Map) {
+            final f = e['function'];
+            final n = (f is Map ? f['name'] : null) ?? e['name'];
+            if (n != null && n.toString().isNotEmpty) names.add(n.toString());
+          }
+        }
+      }
+    } catch (_) {}
+    return names.join(', ');
+  }
+
+  /// Keeps the transcript pinned to the bottom while a reply streams, but
+  /// leaves the viewport alone if the user scrolled up to read.
+  void _stickBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
+      final pos = _scroll.position;
+      if (pos.maxScrollExtent - pos.pixels > 200) return;
+      _scroll.jumpTo(pos.maxScrollExtent);
+    });
+  }
+
+  /// Streams a reply for [assistant] from everything already in [_messages].
   Future<void> _runCompletion(StudioApi api, ChatMessage assistant) async {
+    var cur = assistant;
     final idx = _messages.indexOf(assistant);
     final history = _messages.sublist(0, idx < 0 ? _messages.length - 1 : idx);
     final payload = <Map<String, String>>[];
@@ -236,32 +285,69 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
       );
       await for (final ev in stream) {
         if (_stopRequested) break;
-        if (ev.key == 'reasoning') {
-          final i = assistant.parts.indexWhere((p) => p.type == 'reasoning');
-          if (i == -1) {
-            assistant.parts.add(ChatPart('reasoning', ev.value));
-          } else {
-            assistant.parts[i].text += ev.value;
-          }
-        } else if (ev.key == 'text') {
-          final i = assistant.parts.indexWhere((p) => p.type == 'text');
-          if (i == -1) {
-            assistant.parts.add(ChatPart('text', ev.value));
-          } else {
-            assistant.parts[i].text += ev.value;
-          }
+        switch (ev.key) {
+          case 'reasoning':
+            _appendPart(cur, 'reasoning', ev.value);
+          case 'text':
+            _appendPart(cur, 'text', ev.value);
+          case 'tool_status':
+            cur.statusText = ev.value;
+          case 'tool_call':
+            final names = _toolCallNames(ev.value);
+            if (names.isNotEmpty && cur.tools.every((t) => (t['name'] ?? '') != names || t['running'] != true)) {
+              cur.tools.add({'name': names, 'args': '', 'result': '', 'running': true});
+            }
+          case 'tool_start':
+            final j = _safeMap(ev.value);
+            final name = (j['name'] ?? 'tool').toString();
+            cur.statusText = null;
+            final pending = cur.tools.indexWhere(
+                (t) => t['running'] == true && (t['name'] == name || (t['name'] ?? '').toString().contains(name)) && (t['args'] ?? '') == '');
+            final row = {'name': name, 'args': (j['args'] ?? '').toString(), 'result': '', 'running': true};
+            if (pending >= 0) {
+              cur.tools[pending] = row;
+            } else {
+              cur.tools.add(row);
+            }
+          case 'tool_end':
+            final j = _safeMap(ev.value);
+            final name = (j['name'] ?? 'tool').toString();
+            cur.statusText = null;
+            final i = cur.tools.indexWhere((t) => t['running'] == true && t['name'] == name);
+            if (i >= 0) {
+              cur.tools[i]['result'] = (j['result'] ?? '').toString();
+              cur.tools[i]['running'] = false;
+            } else {
+              cur.tools.add({'name': name, 'args': '', 'result': (j['result'] ?? '').toString(), 'running': false});
+            }
+          case 'tool_round_end':
+            // Studio ran the tool(s); the next tokens open a fresh assistant turn.
+            cur.streaming = false;
+            cur.statusText = null;
+            final next = ChatMessage(id: 'a${_id()}', role: 'assistant', parts: [], streaming: true);
+            cur = next;
+            if (mounted) setState(() => _messages.add(next));
+            _stickBottom();
+          case 'server_error':
+            throw StudioApiException(ev.value);
         }
         if (mounted) setState(() {});
-        _jumpToBottom();
+        _stickBottom();
       }
-      assistant.streaming = false;
-      if (assistant.parts.isEmpty) {
-        assistant.parts.add(ChatPart('text', _stopRequested ? '(stopped)' : '(empty response)'));
+      cur.streaming = false;
+      cur.statusText = null;
+      if (cur.parts.isEmpty && cur.tools.isEmpty) {
+        if (_messages.length > 1 && identical(_messages.last, cur)) {
+          _messages.remove(cur);
+        } else {
+          cur.parts.add(ChatPart('text', _stopRequested ? '(stopped)' : '(empty response)'));
+        }
       }
       await _persist(api);
     } catch (e) {
-      assistant.streaming = false;
-      if (assistant.parts.isEmpty) _messages.remove(assistant);
+      cur.streaming = false;
+      cur.statusText = null;
+      if (cur.parts.isEmpty && cur.tools.isEmpty && _messages.length > 1) _messages.remove(cur);
       if (mounted) {
         setState(() {
           _error = e is StudioApiException ? e.message : e.toString();
@@ -270,7 +356,7 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
     } finally {
       if (mounted) {
         setState(() => _sending = false);
-        _jumpToBottom();
+        _stickBottom();
       }
     }
   }
@@ -711,6 +797,11 @@ class _MessageBubble extends StatelessWidget {
               children: [
                 if (reasoning.isNotEmpty && showThinking)
                   _ThinkingBlock(text: reasoning, streaming: message.streaming && text.isEmpty),
+                if (message.tools.isNotEmpty || message.statusText != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: _ToolTrace(tools: message.tools, status: message.statusText),
+                  ),
                 if (text.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 2),
@@ -852,6 +943,167 @@ class _ActionChip extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+
+class _ToolTrace extends StatefulWidget {
+  final List<Map<String, dynamic>> tools;
+  final String? status;
+  const _ToolTrace({required this.tools, this.status});
+
+  @override
+  State<_ToolTrace> createState() => _ToolTraceState();
+}
+
+class _ToolTraceState extends State<_ToolTrace> {
+  final Set<int> _open = {};
+
+  static String _pretty(String raw) {
+    final first = raw.split(',').first.trim();
+    const map = {
+      'web_search': 'Web search',
+      'web_fetch': 'Web fetch',
+      'python': 'Python',
+      'code_execution': 'Code',
+      'terminal': 'Terminal',
+      'edit_file': 'Edit file',
+      'view_image': 'View image',
+      'generate_image': 'Image generation',
+      'image_generation': 'Image generation',
+      'search_knowledge_base': 'Knowledge search',
+    };
+    if (map[first] != null) return map[first]!;
+    final words = first.replaceAll('_', ' ');
+    return words.isEmpty ? 'Tool' : words[0].toUpperCase() + words.substring(1);
+  }
+
+  static IconData _icon(String raw) {
+    final n = raw.toLowerCase();
+    if (n.contains('search') && n.contains('knowledge')) return Icons.menu_book_rounded;
+    if (n.contains('web') || n.contains('search')) return Icons.public_rounded;
+    if (n.contains('python') || n.contains('code') || n.contains('terminal')) return Icons.terminal_rounded;
+    if (n.contains('edit') || n.contains('file')) return Icons.edit_document;
+    if (n.contains('image')) return Icons.image_outlined;
+    return Icons.build_outlined;
+  }
+
+  String _argsPreview(Object? a) {
+    var t = (a ?? '').toString().trim();
+    if (t.startsWith('{')) {
+      try {
+        final j = jsonDecode(t);
+        if (j is Map) {
+          final q = j['query'] ?? j['code'] ?? j['url'] ?? j['command'] ?? j['prompt'] ?? j['path'];
+          if (q != null) t = q.toString();
+        }
+      } catch (_) {}
+    }
+    return t.replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colors;
+    final tools = widget.tools;
+    final status = widget.status;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (var i = 0; i < tools.length; i++) ...[
+          Builder(builder: (ctx) {
+            final t = tools[i];
+            final name = (t['name'] ?? 'tool').toString();
+            final running = t['running'] == true;
+            final args = _argsPreview(t['args']);
+            final result = (t['result'] ?? '').toString().trim();
+            final open = _open.contains(i);
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: result.isEmpty ? null : () => setState(() => _open.contains(i) ? _open.remove(i) : _open.add(i)),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.5)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(_icon(name), size: 15, color: scheme.primary),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              _pretty(name),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: scheme.onSurface.withValues(alpha: 0.85)),
+                            ),
+                          ),
+                          if (running)
+                            SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 1.6, color: scheme.primary))
+                          else ...[
+                            Icon(Icons.check_circle_rounded, size: 14, color: StudioColors.success),
+                            if (result.isNotEmpty)
+                              Icon(open ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 16, color: scheme.onSurface.withValues(alpha: 0.5)),
+                          ],
+                        ],
+                      ),
+                      if (args.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2, left: 21),
+                          child: Text(
+                            args,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 11, color: scheme.onSurface.withValues(alpha: 0.6)),
+                          ),
+                        ),
+                      if (open && result.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6, left: 21),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxHeight: 220),
+                            child: SingleChildScrollView(
+                              child: SelectableText(
+                                result.length > 6000 ? '${result.substring(0, 6000)}…' : result,
+                                style: TextStyle(fontSize: 11.5, height: 1.4, color: scheme.onSurface.withValues(alpha: 0.75)),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          }),
+        ],
+        if (status != null && status.trim().isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Row(
+              children: [
+                SizedBox(width: 11, height: 11, child: CircularProgressIndicator(strokeWidth: 1.5, color: scheme.primary.withValues(alpha: 0.8))),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    status.trim(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11.5, color: scheme.onSurface.withValues(alpha: 0.6)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
     );
   }
 }

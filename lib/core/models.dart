@@ -112,6 +112,13 @@ class ChatMessage {
   final DateTime createdAt;
   bool streaming;
 
+  /// Tool activity for this turn: {name, args, result, running}.
+  final List<Map<String, dynamic>> tools = [];
+
+  /// Transient status line streamed by Studio (`tool_status`), e.g.
+  /// "Searching: Huber Heights weather".
+  String? statusText;
+
   ChatMessage({
     required this.id,
     required this.role,

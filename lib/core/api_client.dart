@@ -349,7 +349,19 @@ class StudioApi {
   }
 
   Future<void> deleteThread(String id) async {
-    await delete('/api/chat/threads/$id');
+    // Studio deletes threads via DELETE /api/chat/threads with a JSON body.
+    final r = await _client
+        .delete(
+          _uri('/api/chat/threads'),
+          headers: _headers,
+          body: jsonEncode({
+            'ids': [id],
+            'delete_files': false,
+            'archived_only': false,
+          }),
+        )
+        .timeout(const Duration(seconds: 60));
+    _decode(r, '/api/chat/threads');
   }
 
   /// Server-side fork of a thread (copies messages into a new thread id).
@@ -500,6 +512,38 @@ class StudioApi {
                 }
               } else if (c is Map && c['text'] is String) {
                 yield MapEntry('text', c['text'] as String);
+              }
+              if (c is Map && c['finish_reason'] == 'tool_calls') {
+                // A tool round finished; the next tokens belong to a new
+                // assistant turn after Studio executes the tool(s).
+                yield const MapEntry('tool_round_end', '');
+              }
+            } else if (obj['type'] is String) {
+              // Studio's local tool-execution events (X-Unsloth-Events: 1).
+              final t = obj['type'] as String;
+              if (t == 'tool_status' && obj['content'] is String) {
+                yield MapEntry('tool_status', obj['content'] as String);
+              } else if (t == 'tool_start') {
+                yield MapEntry(
+                  'tool_start',
+                  jsonEncode({
+                    'name': obj['tool_name'] ?? 'tool',
+                    'args': (obj['arguments_text'] ?? obj['arguments'] ?? '').toString(),
+                    'id': obj['tool_call_id'],
+                  }),
+                );
+              } else if (t == 'tool_end') {
+                yield MapEntry(
+                  'tool_end',
+                  jsonEncode({
+                    'name': obj['tool_name'] ?? 'tool',
+                    'id': obj['tool_call_id'],
+                    'result': obj['result']?.toString() ?? '',
+                  }),
+                );
+              } else if (t == 'error' || t == 'tool_error') {
+                final msg = (obj['message'] ?? obj['content'] ?? '$obj').toString();
+                yield MapEntry('server_error', msg);
               }
             }
           } catch (_) {
