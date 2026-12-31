@@ -197,7 +197,11 @@ class AppState extends ChangeNotifier {
     notifyListeners();
 
     try {
-      var authToken = token.trim();
+      // Keys pasted from notes/terminals often carry line breaks, spaces or
+      // quotes — strip them all; API keys never contain whitespace.
+      var authToken = token
+          .replaceAll(RegExp(r'\s+'), '')
+          .replaceAll(RegExp(r'''^["']+|["']+$'''), '');
       var usedKind = authKind;
 
       // --api/studio/update-status is auth-gated; use it to test the credential.
