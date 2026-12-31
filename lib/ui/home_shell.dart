@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../core/app_state.dart';
 import '../theme/app_theme.dart';
 import 'chat_page.dart';
+import 'create_page.dart';
 import 'explore_page.dart';
 import 'models_page.dart';
 import 'settings_page.dart';
@@ -23,6 +24,7 @@ class _HomeShellState extends State<HomeShell> {
     ChatPage(),
     ModelsPage(),
     TrainPage(),
+    CreatePage(),
     ExplorePage(),
     SettingsPage(),
   ];
@@ -83,6 +85,7 @@ class _HomeShellState extends State<HomeShell> {
           NavigationDestination(icon: Icon(Icons.chat_bubble_outline_rounded), selectedIcon: Icon(Icons.chat_bubble_rounded), label: 'Chat'),
           NavigationDestination(icon: Icon(Icons.memory_outlined), selectedIcon: Icon(Icons.memory_rounded), label: 'Models'),
           NavigationDestination(icon: Icon(Icons.bolt_outlined), selectedIcon: Icon(Icons.bolt_rounded), label: 'Train'),
+          NavigationDestination(icon: Icon(Icons.auto_awesome_outlined), selectedIcon: Icon(Icons.auto_awesome_rounded), label: 'Create'),
           NavigationDestination(icon: Icon(Icons.explore_outlined), selectedIcon: Icon(Icons.explore_rounded), label: 'Explore'),
           NavigationDestination(icon: Icon(Icons.tune_outlined), selectedIcon: Icon(Icons.tune_rounded), label: 'Settings'),
         ],

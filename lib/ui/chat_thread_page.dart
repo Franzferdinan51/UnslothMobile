@@ -707,7 +707,7 @@ class _MessageBubble extends StatelessWidget {
                       ),
                     ),
                   )
-                else if (message.streaming)
+                else if (message.streaming && (reasoning.isEmpty || !showThinking))
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 6),
                     child: Container(
@@ -721,14 +721,34 @@ class _MessageBubble extends StatelessWidget {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           SizedBox(
-                            width: 13,
-                            height: 13,
-                            child: CircularProgressIndicator(strokeWidth: 2, color: scheme.primary),
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 1.8, color: scheme.primary),
                           ),
                           const SizedBox(width: 8),
                           Text('Thinking…', style: TextStyle(fontSize: 12.5, color: scheme.primary)),
                         ],
                       ),
+                    ),
+                  ),
+                if (!message.streaming && text.isEmpty && reasoning.isNotEmpty && showThinking)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'No answer text — the model spent the whole reply thinking.',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 11.5, color: scheme.onSurface.withValues(alpha: 0.5)),
+                          ),
+                        ),
+                        if (onRegenerate != null) ...[
+                          const SizedBox(width: 6),
+                          _ActionChip(icon: Icons.refresh_rounded, label: 'Regenerate', onTap: onRegenerate!),
+                        ],
+                      ],
                     ),
                   ),
                 if (!message.streaming && text.isNotEmpty)
@@ -840,6 +860,17 @@ class _ThinkingBlockState extends State<_ThinkingBlock> {
                     widget.streaming ? 'Thinking…' : 'Thinking',
                     style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: scheme.onSurface.withValues(alpha: 0.55)),
                   ),
+                  if (widget.streaming) ...[
+                    const SizedBox(width: 6),
+                    SizedBox(
+                      width: 11,
+                      height: 11,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 1.6,
+                        color: scheme.primary.withValues(alpha: 0.8),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),

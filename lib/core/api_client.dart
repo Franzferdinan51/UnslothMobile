@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 import 'dart:math';
 import 'dart:convert';
 import 'dart:io';
@@ -696,6 +697,192 @@ class StudioApi {
     await post('/api/inference/cancel', {
       if (cancelId != null && cancelId.isNotEmpty) 'cancel_id': cancelId,
     }, const Duration(seconds: 5));
+  }
+
+  // ---------------------------------------------------------------------------
+  // Media: images, video, audio
+  // ---------------------------------------------------------------------------
+
+  /// Headers for Image.network / video players fetching gallery files.
+  Map<String, String> get mediaHeaders => {'Authorization': 'Bearer $token'};
+
+  /// Absolute URL for a relative gallery path (`url` field from gallery items).
+  String mediaUrl(String pathOrUrl) {
+    if (pathOrUrl.startsWith('http')) return pathOrUrl;
+    return '$baseUrl${pathOrUrl.startsWith('/') ? '' : '/'}$pathOrUrl';
+  }
+
+  // --- Images ----------------------------------------------------------------
+
+  Future<Map<String, dynamic>> imagesStatus() async {
+    final j = await get('/api/inference/images/status');
+    return j is Map ? Map<String, dynamic>.from(j) : {};
+  }
+
+  /// Starts an image generation. Returns the server's job/status payload.
+  Future<Map<String, dynamic>> imageGenerate(Map<String, dynamic> body) async {
+    final j = await post('/api/inference/images/generate', body, const Duration(seconds: 45));
+    return j is Map ? Map<String, dynamic>.from(j) : {};
+  }
+
+  Future<Map<String, dynamic>> imageProgress() async {
+    final j = await get('/api/inference/images/generate-progress');
+    return j is Map ? Map<String, dynamic>.from(j) : {};
+  }
+
+  Future<void> cancelImageGenerate() async {
+    await post('/api/inference/images/generate/cancel', const {}, const Duration(seconds: 10));
+  }
+
+  Future<List<Map<String, dynamic>>> imageGallery({int limit = 60}) async {
+    final j = await get('/api/inference/images/gallery', query: {'limit': limit});
+    final out = <Map<String, dynamic>>[];
+    if (j is Map && j['images'] is List) {
+      for (final e in j['images'] as List) {
+        if (e is Map) out.add(Map<String, dynamic>.from(e));
+      }
+    }
+    return out;
+  }
+
+  Future<void> deleteImage(String id) async {
+    await delete('/api/inference/images/gallery/$id');
+  }
+
+  // --- Video -----------------------------------------------------------------
+
+  Future<Map<String, dynamic>> videoStatus() async {
+    final j = await get('/api/inference/video/status');
+    return j is Map ? Map<String, dynamic>.from(j) : {};
+  }
+
+  Future<Map<String, dynamic>> videoGenerate(Map<String, dynamic> body) async {
+    final j = await post('/api/inference/video/generate', body, const Duration(seconds: 45));
+    return j is Map ? Map<String, dynamic>.from(j) : {};
+  }
+
+  Future<Map<String, dynamic>> videoProgress() async {
+    final j = await get('/api/inference/video/generate-progress');
+    return j is Map ? Map<String, dynamic>.from(j) : {};
+  }
+
+  Future<void> cancelVideoGenerate() async {
+    await post('/api/inference/video/generate/cancel', const {}, const Duration(seconds: 10));
+  }
+
+  Future<List<Map<String, dynamic>>> videoGallery({int limit = 40}) async {
+    final j = await get('/api/inference/video/gallery', query: {'limit': limit});
+    final out = <Map<String, dynamic>>[];
+    if (j is Map && j['videos'] is List) {
+      for (final e in j['videos'] as List) {
+        if (e is Map) out.add(Map<String, dynamic>.from(e));
+      }
+    }
+    return out;
+  }
+
+  Future<void> deleteVideo(String id) async {
+    await delete('/api/inference/video/gallery/$id');
+  }
+
+  // --- Audio -----------------------------------------------------------------
+
+  Future<Map<String, dynamic>> audioCatalog() async {
+    final j = await get('/api/inference/audio/catalog');
+    return j is Map ? Map<String, dynamic>.from(j) : {};
+  }
+
+  Future<List<String>> audioFormats() async {
+    final j = await get('/api/inference/audio/formats');
+    if (j is Map && j['formats'] is List) {
+      return (j['formats'] as List).map((e) => '$e').toList();
+    }
+    return const ['wav', 'mp3', 'flac', 'opus', 'aac'];
+  }
+
+  Future<Map<String, dynamic>> audioSttStatus() async {
+    final j = await get('/api/inference/audio/stt/status');
+    return j is Map ? Map<String, dynamic>.from(j) : {};
+  }
+
+  Future<List<Map<String, dynamic>>> audioVoices() async {
+    final j = await get('/api/inference/audio/voices');
+    final out = <Map<String, dynamic>>[];
+    if (j is Map && j['voices'] is List) {
+      for (final e in j['voices'] as List) {
+        if (e is Map) out.add(Map<String, dynamic>.from(e));
+      }
+    }
+    return out;
+  }
+
+  /// Text to speech. Returns either JSON (with a file url) or raw audio bytes.
+  Future<dynamic> audioSpeech(Map<String, dynamic> body) async {
+    final r = await _client
+        .post(_uri('/api/inference/audio/speech'), headers: _headers, body: jsonEncode(body))
+        .timeout(const Duration(seconds: 180));
+    if (r.statusCode >= 400) _throwFor(r, '/api/inference/audio/speech');
+    final ct = (r.headers['content-type'] ?? '').toLowerCase();
+    if (ct.contains('application/json')) {
+      final t = utf8.decode(r.bodyBytes);
+      return t.isEmpty ? {} : jsonDecode(t);
+    }
+    if (r.bodyBytes.isEmpty) return <String, dynamic>{};
+    return r.bodyBytes;
+  }
+
+  /// Transcribe audio from a base64/data source (`TranscribeRequest.audio`).
+  Future<Map<String, dynamic>> audioTranscribe(Map<String, dynamic> body) async {
+    final j = await post('/api/inference/audio/transcribe', body, const Duration(seconds: 300));
+    return j is Map ? Map<String, dynamic>.from(j) : {'text': '$j'};
+  }
+
+  Future<List<Map<String, dynamic>>> audioGallery({int limit = 40, bool archived = false}) async {
+    final j = await get('/api/inference/audio/gallery', query: {'limit': limit, 'archived': archived.toString()});
+    final out = <Map<String, dynamic>>[];
+    if (j is Map && j['clips'] is List) {
+      for (final e in j['clips'] as List) {
+        if (e is Map) out.add(Map<String, dynamic>.from(e));
+      }
+    } else if (j is Map && j['items'] is List) {
+      for (final e in j['items'] as List) {
+        if (e is Map) out.add(Map<String, dynamic>.from(e));
+      }
+    } else if (j is Map && j['audio'] is List) {
+      for (final e in j['audio'] as List) {
+        if (e is Map) out.add(Map<String, dynamic>.from(e));
+      }
+    }
+    return out;
+  }
+
+  Future<void> deleteAudio(String id) async {
+    await delete('/api/inference/audio/gallery/$id');
+  }
+
+  /// Uploads an audio file for transcription (`POST /api/inference/audio/inputs`).
+  /// Returns the created input record (has `id`).
+  Future<Map<String, dynamic>> audioUploadInput(Uint8List bytes, String filename) async {
+    final req = http.MultipartRequest('POST', _uri('/api/inference/audio/inputs'));
+    req.headers.addAll({'Authorization': 'Bearer $token', 'Accept': 'application/json'});
+    req.files.add(http.MultipartFile.fromBytes('file', bytes, filename: filename));
+    final streamed = await req.send().timeout(const Duration(seconds: 180));
+    final r = await http.Response.fromStream(streamed);
+    final j = _decode(r, '/api/inference/audio/inputs');
+    if (j is Map) {
+      if (j['input'] is Map) return Map<String, dynamic>.from(j['input']);
+      return Map<String, dynamic>.from(j);
+    }
+    return {};
+  }
+
+  /// Transcribes a previously uploaded audio input.
+  Future<Map<String, dynamic>> audioTranscribeInput(String inputId, {String? model, String? language}) async {
+    final j = await post('/api/inference/audio/inputs/$inputId/transcribe', {
+      if (model != null && model.isNotEmpty) 'model': model,
+      if (language != null && language.isNotEmpty) 'language': language,
+    }, const Duration(seconds: 300));
+    return j is Map ? Map<String, dynamic>.from(j) : {'text': '$j'};
   }
 }
 
