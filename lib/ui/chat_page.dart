@@ -21,6 +21,7 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
   bool _loading = true;
   String? _error;
   String _filter = '';
+  bool _showArchived = false;
 
   @override
   bool get wantKeepAlive => true;
@@ -113,12 +114,34 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
     }
   }
 
+  Future<void> _toggleArchive(ChatThread t) async {
+    try {
+      await context.read<AppState>().api!.setArchived(t.id, !t.archived);
+      setState(() => t.archived = !t.archived);
+      if (mounted) toast(context, t.archived ? 'Chat archived' : 'Chat restored');
+    } catch (e) {
+      if (mounted) toast(context, 'Archive failed: $e');
+    }
+  }
+
+  Future<void> _fork(ChatThread t) async {
+    try {
+      await context.read<AppState>().api!.forkThread(t.id);
+      if (mounted) toast(context, 'Chat forked');
+      _refresh();
+    } catch (e) {
+      if (mounted) toast(context, 'Fork failed: $e');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     super.build(context);
     final scheme = context.colors;
     final loaded = _models.where((m) => m.loaded).toList();
+    final archivedCount = _threads.where((t) => t.archived).length;
     final shown = _threads.where((t) {
+      if (t.archived != _showArchived) return false;
       if (_filter.trim().isEmpty) return true;
       return t.title.toLowerCase().contains(_filter.toLowerCase());
     }).toList();
@@ -160,7 +183,7 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
                   ],
                 ),
               ),
-            if (_threads.length > 5) ...[
+            if (_threads.length > 2) ...[
               const SizedBox(height: 10),
               TextField(
                 onChanged: (v) => setState(() => _filter = v),
@@ -171,7 +194,18 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
                 ),
               ),
             ],
-            const SectionHeader('Recent chats'),
+            if (archivedCount > 0) ...[
+              const SizedBox(height: 10),
+              SegmentedButton<bool>(
+                segments: [
+                  const ButtonSegment(value: false, label: Text('Active'), icon: Icon(Icons.forum_outlined, size: 15)),
+                  ButtonSegment(value: true, label: Text('Archived ($archivedCount)'), icon: const Icon(Icons.archive_outlined, size: 15)),
+                ],
+                selected: {_showArchived},
+                onSelectionChanged: (v) => setState(() => _showArchived = v.first),
+              ),
+            ],
+            SectionHeader(_showArchived ? 'Archived chats' : 'Recent chats'),
             if (_loading)
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 48),
@@ -182,7 +216,7 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
             else if (shown.isEmpty)
               EmptyState(
                 icon: Icons.forum_rounded,
-                title: _threads.isEmpty ? 'No chats yet' : 'No matches',
+                title: _threads.isEmpty ? 'No chats yet' : _showArchived ? 'No archived chats' : 'No matches',
                 message: _threads.isEmpty ? 'Start a conversation with a local model.' : null,
                 action: _threads.isEmpty
                     ? FilledButton.icon(
@@ -238,14 +272,28 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
                           icon: Icon(Icons.more_vert_rounded, size: 19, color: scheme.onSurface.withValues(alpha: 0.45)),
                           onSelected: (v) {
                             if (v == 'rename') _rename(t);
+                            if (v == 'fork') _fork(t);
+                            if (v == 'archive') _toggleArchive(t);
                             if (v == 'delete') _delete(t);
                           },
-                          itemBuilder: (_) => const [
-                            PopupMenuItem(
+                          itemBuilder: (_) => [
+                            const PopupMenuItem(
                               value: 'rename',
                               child: Row(children: [Icon(Icons.edit_outlined, size: 18), SizedBox(width: 10), Text('Rename')]),
                             ),
+                            const PopupMenuItem(
+                              value: 'fork',
+                              child: Row(children: [Icon(Icons.fork_right_rounded, size: 18), SizedBox(width: 10), Text('Fork')]),
+                            ),
                             PopupMenuItem(
+                              value: 'archive',
+                              child: Row(children: [
+                                Icon(t.archived ? Icons.unarchive_outlined : Icons.archive_outlined, size: 18),
+                                const SizedBox(width: 10),
+                                Text(t.archived ? 'Restore' : 'Archive'),
+                              ]),
+                            ),
+                            const PopupMenuItem(
                               value: 'delete',
                               child: Row(children: [
                                 Icon(Icons.delete_outline_rounded, size: 18, color: StudioColors.danger),

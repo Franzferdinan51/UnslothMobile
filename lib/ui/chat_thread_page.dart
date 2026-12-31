@@ -216,16 +216,35 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
     _input.clear();
     _jumpToBottom();
 
-    // Build the request from everything before the placeholder.
-    final history = _messages.sublist(0, _messages.length - 1);
+    await _runCompletion(api, _messages.last);
+  }
+
+  /// Re-run the last assistant turn (drops the previous answer first).
+  Future<void> _regenerate() async {
+    if (_sending || _active == null) return;
+    if (_messages.length < 2 || _messages.last.role != 'assistant') return;
+    final api = context.read<AppState>().api!;
+    setState(() {
+      _messages.removeLast();
+      _sending = true;
+      _stopRequested = false;
+      _error = null;
+      _messages.add(ChatMessage(id: 'a${_id()}', role: 'assistant', parts: [], streaming: true));
+    });
+    _jumpToBottom();
+    await _runCompletion(api, _messages.last);
+  }
+
+  /// Streams a reply for [assistant] from everything already in [_messages].
+  Future<void> _runCompletion(StudioApi api, ChatMessage assistant) async {
+    final idx = _messages.indexOf(assistant);
+    final history = _messages.sublist(0, idx < 0 ? _messages.length - 1 : idx);
     final payload = <Map<String, String>>[];
     for (final m in history) {
       final body = m.text.trim();
       if (body.isEmpty) continue;
       payload.add({'role': m.role, 'content': body});
     }
-
-    final assistant = _messages.last;
     try {
       final stream = api.chatStream(
         messages: payload,
@@ -239,18 +258,18 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
       await for (final ev in stream) {
         if (_stopRequested) break;
         if (ev.key == 'reasoning') {
-          final idx = assistant.parts.indexWhere((p) => p.type == 'reasoning');
-          if (idx == -1) {
+          final i = assistant.parts.indexWhere((p) => p.type == 'reasoning');
+          if (i == -1) {
             assistant.parts.add(ChatPart('reasoning', ev.value));
           } else {
-            assistant.parts[idx].text += ev.value;
+            assistant.parts[i].text += ev.value;
           }
         } else if (ev.key == 'text') {
-          final idx = assistant.parts.indexWhere((p) => p.type == 'text');
-          if (idx == -1) {
+          final i = assistant.parts.indexWhere((p) => p.type == 'text');
+          if (i == -1) {
             assistant.parts.add(ChatPart('text', ev.value));
           } else {
-            assistant.parts[idx].text += ev.value;
+            assistant.parts[i].text += ev.value;
           }
         }
         if (mounted) setState(() {});
@@ -364,6 +383,9 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
                         itemBuilder: (ctx, i) => _MessageBubble(
                           message: _messages[i],
                           showThinking: _thinking,
+                          onRegenerate: (!_sending && i == _messages.length - 1 && !_messages[i].isUser)
+                              ? _regenerate
+                              : null,
                         ),
                       ),
           ),
@@ -467,7 +489,8 @@ class _SuggestionCard extends StatelessWidget {
 class _MessageBubble extends StatelessWidget {
   final ChatMessage message;
   final bool showThinking;
-  const _MessageBubble({required this.message, this.showThinking = true});
+  final VoidCallback? onRegenerate;
+  const _MessageBubble({required this.message, this.showThinking = true, this.onRegenerate});
 
   @override
   Widget build(BuildContext context) {
@@ -569,15 +592,30 @@ class _MessageBubble extends StatelessWidget {
                 if (!message.streaming && text.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
-                    child: TextButton.icon(
-                      style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        minimumSize: const Size(0, 28),
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
-                      onPressed: () => copyToClipboard(context, text),
-                      icon: const Icon(Icons.copy_rounded, size: 13),
-                      label: const Text('Copy', style: TextStyle(fontSize: 11.5)),
+                    child: Row(
+                      children: [
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            minimumSize: const Size(0, 28),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          onPressed: () => copyToClipboard(context, text),
+                          icon: const Icon(Icons.copy_rounded, size: 13),
+                          label: const Text('Copy', style: TextStyle(fontSize: 11.5)),
+                        ),
+                        if (onRegenerate != null)
+                          TextButton.icon(
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 6),
+                              minimumSize: const Size(0, 28),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            onPressed: onRegenerate,
+                            icon: const Icon(Icons.refresh_rounded, size: 14),
+                            label: const Text('Regenerate', style: TextStyle(fontSize: 11.5)),
+                          ),
+                      ],
                     ),
                   ),
               ],

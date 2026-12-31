@@ -25,3 +25,16 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+
+  fonts:
+    - family: Hellix
+      fonts:
+        - asset: assets/fonts/Hellix-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Hellix-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/Hellix-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/Hellix-SemiBold.ttf
+          weight: 700
+

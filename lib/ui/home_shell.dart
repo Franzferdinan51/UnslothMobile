@@ -4,9 +4,9 @@ import 'package:provider/provider.dart';
 import '../core/app_state.dart';
 import '../theme/app_theme.dart';
 import 'chat_page.dart';
+import 'explore_page.dart';
 import 'models_page.dart';
 import 'settings_page.dart';
-import 'system_page.dart';
 import 'train_page.dart';
 
 class HomeShell extends StatefulWidget {
@@ -23,7 +23,7 @@ class _HomeShellState extends State<HomeShell> {
     ChatPage(),
     ModelsPage(),
     TrainPage(),
-    SystemPage(),
+    ExplorePage(),
     SettingsPage(),
   ];
 
@@ -83,7 +83,7 @@ class _HomeShellState extends State<HomeShell> {
           NavigationDestination(icon: Icon(Icons.chat_bubble_outline_rounded), selectedIcon: Icon(Icons.chat_bubble_rounded), label: 'Chat'),
           NavigationDestination(icon: Icon(Icons.memory_outlined), selectedIcon: Icon(Icons.memory_rounded), label: 'Models'),
           NavigationDestination(icon: Icon(Icons.bolt_outlined), selectedIcon: Icon(Icons.bolt_rounded), label: 'Train'),
-          NavigationDestination(icon: Icon(Icons.monitor_heart_outlined), selectedIcon: Icon(Icons.monitor_heart_rounded), label: 'System'),
+          NavigationDestination(icon: Icon(Icons.explore_outlined), selectedIcon: Icon(Icons.explore_rounded), label: 'Explore'),
           NavigationDestination(icon: Icon(Icons.tune_outlined), selectedIcon: Icon(Icons.tune_rounded), label: 'Settings'),
         ],
       ),

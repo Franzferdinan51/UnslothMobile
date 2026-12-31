@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 import 'dart:convert';
 import 'dart:io';
 
@@ -322,6 +323,20 @@ class StudioApi {
 
   Future<void> deleteThread(String id) async {
     await delete('/api/chat/threads/$id');
+  }
+
+  /// Server-side fork of a thread (copies messages into a new thread id).
+  Future<void> forkThread(String id, {String? newThreadId}) async {
+    final rid = newThreadId ??
+        '__LOCALID_${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}${Random().nextInt(0xFFFF).toRadixString(36)}';
+    await post('/api/chat/threads/$id/fork', {
+      'newThreadId': rid,
+      'createdAt': DateTime.now().millisecondsSinceEpoch,
+    });
+  }
+
+  Future<void> setArchived(String id, bool archived) async {
+    await patch('/api/chat/threads/$id', {'archived': archived});
   }
 
   Future<List<ChatMessage>> messages(String threadId) async {

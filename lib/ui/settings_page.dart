@@ -7,6 +7,8 @@ import '../core/app_state.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
+import 'settings_advanced_page.dart';
+import 'system_page.dart';
 import 'pairing_page.dart';
 
 class SettingsPage extends StatefulWidget {
@@ -255,6 +257,31 @@ class _SettingsPageState extends State<SettingsPage> with AutomaticKeepAliveClie
                       label: const Text('Sign out'),
                     ),
                   ],
+                ),
+              ],
+            ),
+          ),
+          const SectionHeader('Studio controls'),
+          StudioCard(
+            padding: const EdgeInsets.symmetric(vertical: 2),
+            child: Column(
+              children: [
+                ListTile(
+                  dense: true,
+                  leading: Icon(Icons.monitor_heart_outlined, size: 20, color: scheme.primary),
+                  title: const Text('Host monitor', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  subtitle: const Text('GPU, memory, disk, CPU and uptime', style: TextStyle(fontSize: 11.5)),
+                  trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SystemPage())),
+                ),
+                Divider(height: 1, color: scheme.outlineVariant),
+                ListTile(
+                  dense: true,
+                  leading: Icon(Icons.tune_rounded, size: 20, color: scheme.primary),
+                  title: const Text('Server settings', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  subtitle: const Text('Web search, limits, LAN and remote access', style: TextStyle(fontSize: 11.5)),
+                  trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsAdvancedPage())),
                 ),
               ],
             ),
