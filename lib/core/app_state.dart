@@ -69,24 +69,40 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  String _tokenPrefKey(String id) => 'unsloth.token.$id';
+
   Future<void> _writeToken(String id, String token) async {
+    if (token.isEmpty) {
+      try {
+        await _secure.delete(key: _tokenPrefKey(id));
+      } catch (_) {}
+      await _prefs?.remove(_tokenPrefKey(id));
+      return;
+    }
+    var stored = false;
     try {
-      if (token.isEmpty) {
-        await _secure.delete(key: 'unsloth.token.$id');
-      } else {
-        await _secure.write(key: 'unsloth.token.$id', value: token);
-      }
+      await _secure.write(key: _tokenPrefKey(id), value: token);
+      // Read back: on iOS without the keychain-access-groups entitlement the
+      // write "succeeds" but nothing is actually stored. Verify, and fall
+      // back to app-private prefs when the keychain is unusable.
+      final back = await _secure.read(key: _tokenPrefKey(id));
+      stored = back == token;
     } catch (_) {
-      // If the keychain is unavailable, the token still lives for this session.
+      stored = false;
+    }
+    if (stored) {
+      await _prefs?.remove(_tokenPrefKey(id));
+    } else {
+      await _prefs?.setString(_tokenPrefKey(id), token);
     }
   }
 
   Future<String?> _readToken(String id) async {
     try {
-      return await _secure.read(key: 'unsloth.token.$id');
-    } catch (_) {
-      return null;
-    }
+      final t = await _secure.read(key: _tokenPrefKey(id));
+      if (t != null && t.isNotEmpty) return t;
+    } catch (_) {}
+    return _prefs?.getString(_tokenPrefKey(id));
   }
 
   Future<void> _save() async {
