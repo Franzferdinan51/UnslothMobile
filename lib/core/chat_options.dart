@@ -133,7 +133,7 @@ class ChatOptions {
         m['mcp_server_ids'] = mcpServerIds.toList();
       }
       m['permission_mode'] = permissionMode;
-      if (permissionMode == 'ask') m['confirm_tool_calls'] = true;
+      if (permissionMode == 'ask') m['permission_mode'] = 'auto';
       if (deepResearch) m['deep_research_armed'] = true;
       if (searchKnowledge) {
         m['rag_scope'] = {

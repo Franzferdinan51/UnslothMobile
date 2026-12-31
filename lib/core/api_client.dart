@@ -431,6 +431,8 @@ class StudioApi {
         'Authorization': 'Bearer $token',
         'Content-Type': 'application/json',
         'Accept': 'text/event-stream',
+        // Required by Studio for local tool execution on streaming requests.
+        'X-Unsloth-Events': '1',
       })
       ..body = jsonEncode(payload);
 
@@ -441,7 +443,27 @@ class StudioApi {
         String msg = 'HTTP ${resp.statusCode}';
         try {
           final dec = jsonDecode(body);
-          msg = (dec is Map ? (dec['detail'] ?? dec['message'] ?? msg) : msg).toString();
+          if (dec is Map) {
+            final err = dec['error'];
+            String? m;
+            if (err is Map) {
+              m = (err['message'] ?? err['detail'])?.toString();
+            } else if (err is String) {
+              m = err;
+            }
+            if (m == null || m.trim().isEmpty) {
+              final d = dec['detail'];
+              if (d is Map) {
+                var e = d['error'];
+                if (e is Map) e = e['message'] ?? e['detail'] ?? e['type'];
+                m = (d['message'] ?? d['msg'] ?? e)?.toString();
+              } else if (d != null) {
+                m = d.toString();
+              }
+            }
+            m ??= dec['message']?.toString();
+            if (m != null && m.trim().isNotEmpty) msg = m.trim();
+          }
         } catch (_) {}
         throw StudioApiException(msg, status: resp.statusCode);
       }

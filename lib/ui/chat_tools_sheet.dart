@@ -47,6 +47,7 @@ class _ChatToolsSheetState extends State<_ChatToolsSheet> {
   void initState() {
     super.initState();
     o = widget.initial.copy();
+    if (o.permissionMode == 'ask') o.permissionMode = 'auto';
     _system = TextEditingController(text: o.systemPrompt);
     _maxTokens = TextEditingController(text: o.maxTokens?.toString() ?? '');
     _seed = TextEditingController(text: o.seed?.toString() ?? '');
@@ -448,7 +449,7 @@ class _ChatToolsSheetState extends State<_ChatToolsSheet> {
           _title('Tool permissions'),
           _segmented<String>(
             groupValue: o.permissionMode,
-            items: const [('auto', 'Auto'), ('ask', 'Ask first'), ('off', 'Off')],
+            items: const [('auto', 'Auto'), ('off', 'Off')],
             onChanged: (v) => setState(() => o.permissionMode = v),
           ),
 
