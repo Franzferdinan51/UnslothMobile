@@ -15,6 +15,7 @@ class AppState extends ChangeNotifier {
   static const _kActiveId = 'unsloth.activeServer';
   static const _kThemeMode = 'unsloth.themeMode';
   static const _kPalette = 'unsloth.palette';
+  static const _kAutoAllow = 'unsloth.auto_allow_tools';
 
   final FlutterSecureStorage _secure = const FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
@@ -32,6 +33,10 @@ class AppState extends ChangeNotifier {
 
   ThemeMode themeMode = ThemeMode.system;
   StudioPalette palette = studioPalettes.first;
+
+  /// Tool names the user told the app to stop asking about ("Always allow").
+  /// Persisted globally so the next chat and the next launch honour it too.
+  Set<String> autoAllowTools = <String>{};
 
   bool get ready => _prefs != null;
 
@@ -63,6 +68,7 @@ class AppState extends ChangeNotifier {
       _ => ThemeMode.system,
     };
     palette = paletteById(_prefs!.getString(_kPalette));
+    autoAllowTools = ((_prefs!.getStringList(_kAutoAllow)) ?? const <String>[]).toSet();
     notifyListeners();
 
     if (active != null) {
@@ -177,6 +183,25 @@ class AppState extends ChangeNotifier {
   }
 
   /// Remembers the last model the user picked so a fresh chat starts on it.
+  Future<void> autoAllowTool(String name) async {
+    if (name.isEmpty) return;
+    autoAllowTools.add(name);
+    await _prefs?.setStringList(_kAutoAllow, autoAllowTools.toList());
+    notifyListeners();
+  }
+
+  Future<void> disallowTool(String name) async {
+    autoAllowTools.remove(name);
+    await _prefs?.setStringList(_kAutoAllow, autoAllowTools.toList());
+    notifyListeners();
+  }
+
+  Future<void> clearAutoAllow() async {
+    autoAllowTools.clear();
+    await _prefs?.remove(_kAutoAllow);
+    notifyListeners();
+  }
+
   String get lastModelId => _prefs?.getString('last_model_id') ?? '';
   Future<void> rememberModel(String id) async {
     if (id.isNotEmpty) await _prefs?.setString('last_model_id', id);

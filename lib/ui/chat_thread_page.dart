@@ -336,6 +336,13 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
             'awaiting': awaiting,
             'approval_id': approvalId,
           };
+          if (awaiting && context.read<AppState>().autoAllowTools.contains(name)) {
+            // The user already said "Always allow" for this tool: confirm
+            // silently instead of stopping the run for another tap.
+            row['awaiting'] = false;
+            row['running'] = true;
+            unawaited(_confirmSilently(approvalId));
+          }
           if (pending >= 0) {
             cur.tools[pending] = row;
           } else {
@@ -468,12 +475,25 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
     }
   }
 
-  /// Answers Studio's Allow/Deny prompt for a paused tool call.
-  Future<void> _decideTool(Map<String, dynamic> row, bool allow) async {
-    final id = (row['approval_id'] ?? '').toString();
-    if (id.isEmpty) return;
+  /// Confirms a paused tool call without UI, for tools on the always-allow list.
+  Future<void> _confirmSilently(String approvalId) async {
     final api = context.read<AppState>().api;
     if (api == null) return;
+    try {
+      await api.confirmToolCall(approvalId: approvalId, allow: true);
+    } catch (_) {}
+  }
+
+  /// Answers Studio's Allow/Deny prompt for a paused tool call.
+  Future<void> _decideTool(Map<String, dynamic> row, bool allow, {bool always = false}) async {
+    final id = (row['approval_id'] ?? '').toString();
+    if (id.isEmpty) return;
+    final app = context.read<AppState>();
+    final api = app.api;
+    if (api == null) return;
+    if (always && allow) {
+      await app.autoAllowTool((row['name'] ?? '').toString());
+    }
     setState(() {
       row['awaiting'] = false;
       row['running'] = true;
@@ -628,6 +648,7 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
                           showThinking: _opts.thinking,
                           suppressWait: _messages.any((m) => m.tools.any((t) => t['awaiting'] == true)),
                           onDecide: _decideTool,
+                          onAlways: (row) => _decideTool(row, true, always: true),
                           onPrompt: (p) {
                             _input.text = p;
                             _input.selection = TextSelection.collapsed(offset: p.length);
@@ -894,6 +915,7 @@ class _MessageBubble extends StatelessWidget {
   final VoidCallback? onRegenerate;
   final ValueChanged<String>? onPrompt;
   final Future<void> Function(Map<String, dynamic>, bool)? onDecide;
+  final void Function(Map<String, dynamic>)? onAlways;
   const _MessageBubble({
     required this.message,
     this.showThinking = true,
@@ -901,6 +923,7 @@ class _MessageBubble extends StatelessWidget {
     this.onRegenerate,
     this.onPrompt,
     this.onDecide,
+    this.onAlways,
   });
 
   @override
@@ -966,7 +989,7 @@ class _MessageBubble extends StatelessWidget {
                 if (message.tools.isNotEmpty || message.statusText != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 6),
-                    child: _ToolTrace(tools: message.tools, status: message.statusText, onDecide: onDecide),
+                    child: _ToolTrace(tools: message.tools, status: message.statusText, onDecide: onDecide, onAlways: onAlways),
                   ),
                 if (text.isNotEmpty)
                   Padding(
@@ -1124,7 +1147,8 @@ class _ToolTrace extends StatefulWidget {
   final List<Map<String, dynamic>> tools;
   final String? status;
   final Future<void> Function(Map<String, dynamic>, bool)? onDecide;
-  const _ToolTrace({required this.tools, this.status, this.onDecide});
+  final void Function(Map<String, dynamic>)? onAlways;
+  const _ToolTrace({required this.tools, this.status, this.onDecide, this.onAlways});
 
   @override
   State<_ToolTrace> createState() => _ToolTraceState();
@@ -1243,41 +1267,62 @@ class _ToolTraceState extends State<_ToolTrace> {
                       if (awaiting)
                         Padding(
                           padding: const EdgeInsets.only(top: 8, left: 21),
-                          child: Row(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Expanded(
-                                child: Text(
-                                  'Needs your OK before it runs',
-                                  style: TextStyle(fontSize: 11.5, color: scheme.onSurface.withValues(alpha: 0.65)),
-                                ),
+                              Text(
+                                'Needs your OK before it runs',
+                                style: TextStyle(fontSize: 11.5, color: scheme.onSurface.withValues(alpha: 0.65)),
                               ),
-                              SizedBox(
-                                height: 30,
-                                child: OutlinedButton(
-                                  onPressed: widget.onDecide == null ? null : () => widget.onDecide!(t, false),
-                                  style: OutlinedButton.styleFrom(
-                                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                                    minimumSize: const Size(0, 30),
-                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                    visualDensity: VisualDensity.compact,
-                                    foregroundColor: scheme.onSurface,
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  SizedBox(
+                                    height: 30,
+                                    child: OutlinedButton(
+                                      onPressed: widget.onDecide == null ? null : () => widget.onDecide!(t, false),
+                                      style: OutlinedButton.styleFrom(
+                                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                                        minimumSize: const Size(0, 30),
+                                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                        visualDensity: VisualDensity.compact,
+                                        foregroundColor: scheme.onSurface,
+                                      ),
+                                      child: const Text('Deny', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                                    ),
                                   ),
-                                  child: const Text('Deny', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              SizedBox(
-                                height: 30,
-                                child: FilledButton(
-                                  onPressed: widget.onDecide == null ? null : () => widget.onDecide!(t, true),
-                                  style: FilledButton.styleFrom(
-                                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                                    minimumSize: const Size(0, 30),
-                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                    visualDensity: VisualDensity.compact,
+                                  SizedBox(
+                                    height: 30,
+                                    child: OutlinedButton(
+                                      onPressed: widget.onAlways == null || widget.onDecide == null ? null : () => widget.onAlways!(t),
+                                      style: OutlinedButton.styleFrom(
+                                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                                        minimumSize: const Size(0, 30),
+                                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                        visualDensity: VisualDensity.compact,
+                                        foregroundColor: scheme.primary,
+                                        side: BorderSide(color: scheme.primary.withValues(alpha: 0.5)),
+                                      ),
+                                      child: const Text('Always allow', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                                    ),
                                   ),
-                                  child: const Text('Allow', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-                                ),
+                                  SizedBox(
+                                    height: 30,
+                                    child: FilledButton(
+                                      onPressed: widget.onDecide == null ? null : () => widget.onDecide!(t, true),
+                                      style: FilledButton.styleFrom(
+                                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                                        minimumSize: const Size(0, 30),
+                                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                        visualDensity: VisualDensity.compact,
+                                      ),
+                                      child: const Text('Allow', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ],
                           ),

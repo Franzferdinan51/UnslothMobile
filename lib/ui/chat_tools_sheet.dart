@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../core/api_client.dart';
+import '../core/app_state.dart';
 import '../core/chat_options.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
@@ -461,6 +463,37 @@ class _ChatToolsSheetState extends State<_ChatToolsSheet> {
                       : 'No ask — tools run without confirmation.',
               style: TextStyle(fontSize: 11.5, height: 1.35, color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.55)),
             ),
+          ),
+          Consumer<AppState>(
+            builder: (ctx, app, _) {
+              final allowed = app.autoAllowTools.toList()..sort();
+              if (allowed.isEmpty) return const SizedBox.shrink();
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _title('Always allowed'),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      for (final n in allowed)
+                        InputChip(
+                          label: Text(n, style: const TextStyle(fontSize: 12)),
+                          onDeleted: () => app.disallowTool(n),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                    ],
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      'These tools skip Allow/Deny in every chat. Tap × to make one ask again.',
+                      style: TextStyle(fontSize: 11.5, height: 1.35, color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.55)),
+                    ),
+                  ),
+                ],
+              );
+            },
           ),
 
           _title('System prompt'),
