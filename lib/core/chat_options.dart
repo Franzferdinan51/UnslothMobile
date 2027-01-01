@@ -132,8 +132,10 @@ class ChatOptions {
       if (mcpEnabled && mcpServerIds.isNotEmpty) {
         m['mcp_server_ids'] = mcpServerIds.toList();
       }
+      // 'auto' = pause only before high-risk tools, 'ask' = pause before every
+      // tool, 'off' = never pause. Studio enables the confirmation gate from
+      // the mode alone (streaming requests only — we send X-Unsloth-Events).
       m['permission_mode'] = permissionMode;
-      if (permissionMode == 'ask') m['permission_mode'] = 'auto';
       if (deepResearch) m['deep_research_armed'] = true;
       if (searchKnowledge) {
         m['rag_scope'] = {

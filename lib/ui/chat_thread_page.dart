@@ -301,9 +301,18 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
             final j = _safeMap(ev.value);
             final name = (j['name'] ?? 'tool').toString();
             cur.statusText = null;
+            final approvalId = (j['approval_id'] ?? '').toString();
+            final awaiting = j['awaiting'] == true && approvalId.isNotEmpty;
             final pending = cur.tools.indexWhere(
-                (t) => t['running'] == true && (t['name'] == name || (t['name'] ?? '').toString().contains(name)) && (t['args'] ?? '') == '');
-            final row = {'name': name, 'args': (j['args'] ?? '').toString(), 'result': '', 'running': true};
+                (t) => (t['running'] == true || t['awaiting'] == true) && (t['name'] == name || (t['name'] ?? '').toString().contains(name)) && (t['args'] ?? '') == '');
+            final row = {
+              'name': name,
+              'args': (j['args'] ?? '').toString(),
+              'result': '',
+              'running': !awaiting,
+              'awaiting': awaiting,
+              'approval_id': approvalId,
+            };
             if (pending >= 0) {
               cur.tools[pending] = row;
             } else {
@@ -313,10 +322,11 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
             final j = _safeMap(ev.value);
             final name = (j['name'] ?? 'tool').toString();
             cur.statusText = null;
-            final i = cur.tools.indexWhere((t) => t['running'] == true && t['name'] == name);
+            final i = cur.tools.indexWhere((t) => (t['running'] == true || t['awaiting'] == true) && t['name'] == name);
             if (i >= 0) {
               cur.tools[i]['result'] = (j['result'] ?? '').toString();
               cur.tools[i]['running'] = false;
+              cur.tools[i]['awaiting'] = false;
             } else {
               cur.tools.add({'name': name, 'args': '', 'result': (j['result'] ?? '').toString(), 'running': false});
             }
@@ -359,6 +369,29 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
         _stickBottom();
       }
     }
+  }
+
+  /// Answers Studio's Allow/Deny prompt for a paused tool call.
+  Future<void> _decideTool(Map<String, dynamic> row, bool allow) async {
+    final id = (row['approval_id'] ?? '').toString();
+    if (id.isEmpty) return;
+    final api = context.read<AppState>().api;
+    if (api == null) return;
+    setState(() {
+      row['awaiting'] = false;
+      row['running'] = true;
+    });
+    try {
+      await api.confirmToolCall(approvalId: id, allow: allow);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          row['running'] = false;
+          row['result'] = e is StudioApiException ? e.message : e.toString();
+        });
+      }
+    }
+    if (mounted) setState(() {});
   }
 
   Future<void> _persist(StudioApi api) async {
@@ -481,6 +514,8 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
                         itemBuilder: (ctx, i) => _MessageBubble(
                           message: _messages[i],
                           showThinking: _opts.thinking,
+                          suppressWait: _messages.any((m) => m.tools.any((t) => t['awaiting'] == true)),
+                          onDecide: _decideTool,
                           onPrompt: (p) {
                             _input.text = p;
                             _input.selection = TextSelection.collapsed(offset: p.length);
@@ -743,9 +778,18 @@ class _SuggestionCard extends StatelessWidget {
 class _MessageBubble extends StatelessWidget {
   final ChatMessage message;
   final bool showThinking;
+  final bool suppressWait;
   final VoidCallback? onRegenerate;
   final ValueChanged<String>? onPrompt;
-  const _MessageBubble({required this.message, this.showThinking = true, this.onRegenerate, this.onPrompt});
+  final Future<void> Function(Map<String, dynamic>, bool)? onDecide;
+  const _MessageBubble({
+    required this.message,
+    this.showThinking = true,
+    this.suppressWait = false,
+    this.onRegenerate,
+    this.onPrompt,
+    this.onDecide,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -800,7 +844,7 @@ class _MessageBubble extends StatelessWidget {
                 if (message.tools.isNotEmpty || message.statusText != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 6),
-                    child: _ToolTrace(tools: message.tools, status: message.statusText),
+                    child: _ToolTrace(tools: message.tools, status: message.statusText, onDecide: onDecide),
                   ),
                 if (text.isNotEmpty)
                   Padding(
@@ -837,7 +881,7 @@ class _MessageBubble extends StatelessWidget {
                       ),
                     ),
                   )
-                else if (message.streaming && (reasoning.isEmpty || !showThinking))
+                else if (message.streaming && !suppressWait && (reasoning.isEmpty || !showThinking))
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 6),
                     child: Container(
@@ -861,7 +905,7 @@ class _MessageBubble extends StatelessWidget {
                       ),
                     ),
                   ),
-                if (!message.streaming && text.isEmpty && reasoning.isNotEmpty && showThinking)
+                if (!message.streaming && text.isEmpty && message.tools.isEmpty && reasoning.isNotEmpty && showThinking)
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
                     child: Row(
@@ -951,7 +995,8 @@ class _ActionChip extends StatelessWidget {
 class _ToolTrace extends StatefulWidget {
   final List<Map<String, dynamic>> tools;
   final String? status;
-  const _ToolTrace({required this.tools, this.status});
+  final Future<void> Function(Map<String, dynamic>, bool)? onDecide;
+  const _ToolTrace({required this.tools, this.status, this.onDecide});
 
   @override
   State<_ToolTrace> createState() => _ToolTraceState();
@@ -1016,6 +1061,7 @@ class _ToolTraceState extends State<_ToolTrace> {
             final t = tools[i];
             final name = (t['name'] ?? 'tool').toString();
             final running = t['running'] == true;
+            final awaiting = t['awaiting'] == true;
             final args = _argsPreview(t['args']);
             final result = (t['result'] ?? '').toString().trim();
             final open = _open.contains(i);
@@ -1046,7 +1092,9 @@ class _ToolTraceState extends State<_ToolTrace> {
                               style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: scheme.onSurface.withValues(alpha: 0.85)),
                             ),
                           ),
-                          if (running)
+                          if (awaiting)
+                            Icon(Icons.pan_tool_alt_rounded, size: 15, color: scheme.tertiary)
+                          else if (running)
                             SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 1.6, color: scheme.primary))
                           else ...[
                             Icon(Icons.check_circle_rounded, size: 14, color: StudioColors.success),
@@ -1063,6 +1111,48 @@ class _ToolTraceState extends State<_ToolTrace> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(fontSize: 11, color: scheme.onSurface.withValues(alpha: 0.6)),
+                          ),
+                        ),
+                      if (awaiting)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8, left: 21),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  'Needs your OK before it runs',
+                                  style: TextStyle(fontSize: 11.5, color: scheme.onSurface.withValues(alpha: 0.65)),
+                                ),
+                              ),
+                              SizedBox(
+                                height: 30,
+                                child: OutlinedButton(
+                                  onPressed: widget.onDecide == null ? null : () => widget.onDecide!(t, false),
+                                  style: OutlinedButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                                    minimumSize: const Size(0, 30),
+                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                    visualDensity: VisualDensity.compact,
+                                    foregroundColor: scheme.onSurface,
+                                  ),
+                                  child: const Text('Deny', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              SizedBox(
+                                height: 30,
+                                child: FilledButton(
+                                  onPressed: widget.onDecide == null ? null : () => widget.onDecide!(t, true),
+                                  style: FilledButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                                    minimumSize: const Size(0, 30),
+                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                  child: const Text('Allow', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       if (open && result.isNotEmpty)

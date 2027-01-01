@@ -47,7 +47,6 @@ class _ChatToolsSheetState extends State<_ChatToolsSheet> {
   void initState() {
     super.initState();
     o = widget.initial.copy();
-    if (o.permissionMode == 'ask') o.permissionMode = 'auto';
     _system = TextEditingController(text: o.systemPrompt);
     _maxTokens = TextEditingController(text: o.maxTokens?.toString() ?? '');
     _seed = TextEditingController(text: o.seed?.toString() ?? '');
@@ -449,8 +448,19 @@ class _ChatToolsSheetState extends State<_ChatToolsSheet> {
           _title('Tool permissions'),
           _segmented<String>(
             groupValue: o.permissionMode,
-            items: const [('auto', 'Auto'), ('off', 'Off')],
+            items: const [('auto', 'Auto'), ('ask', 'Ask each'), ('off', 'No ask')],
             onChanged: (v) => setState(() => o.permissionMode = v),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              o.permissionMode == 'auto'
+                  ? 'Auto — high-risk tool calls wait for your Allow/Deny; the rest run immediately.'
+                  : o.permissionMode == 'ask'
+                      ? 'Ask each — every tool call waits for Allow/Deny in the chat.'
+                      : 'No ask — tools run without confirmation.',
+              style: TextStyle(fontSize: 11.5, height: 1.35, color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.55)),
+            ),
           ),
 
           _title('System prompt'),

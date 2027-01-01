@@ -364,6 +364,19 @@ class StudioApi {
     _decode(r, '/api/chat/threads');
   }
 
+  /// Answer Studio's Allow/Deny prompt for a paused tool call.
+  Future<void> confirmToolCall({
+    required String approvalId,
+    required bool allow,
+    String? sessionId,
+  }) async {
+    await post('/api/inference/tool-confirm', {
+      'approval_id': approvalId,
+      'decision': allow ? 'allow' : 'deny',
+      if (sessionId != null) 'session_id': sessionId,
+    });
+  }
+
   /// Server-side fork of a thread (copies messages into a new thread id).
   Future<void> forkThread(String id, {String? newThreadId}) async {
     final rid = newThreadId ??
@@ -530,6 +543,8 @@ class StudioApi {
                     'name': obj['tool_name'] ?? 'tool',
                     'args': (obj['arguments_text'] ?? obj['arguments'] ?? '').toString(),
                     'id': obj['tool_call_id'],
+                    'approval_id': obj['approval_id'],
+                    'awaiting': obj['awaiting_confirmation'] == true,
                   }),
                 );
               } else if (t == 'tool_end') {
