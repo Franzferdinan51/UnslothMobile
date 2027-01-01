@@ -390,9 +390,9 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
 
   Future<void> _openAttachSheet() async {
     if (_sending) return;
-    final kind = await showModalBottomSheet<AttachmentKind>(
+    final kind = await showStudioSheet<AttachmentKind>(
       context: context,
-      showDragHandle: true,
+      scroll: true,
       builder: (ctx) {
         final scheme = ctx.colors;
         Widget tile(AttachmentKind k, String title, String sub, IconData icon) => ListTile(
@@ -406,23 +406,19 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
               subtitle: Text(sub, style: TextStyle(fontSize: 12, color: scheme.onSurface.withValues(alpha: 0.6))),
               onTap: () => Navigator.pop(ctx, k),
             );
-        return SafeArea(
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Padding(
-                  padding: EdgeInsets.fromLTRB(20, 0, 20, 4),
-                  child: Align(alignment: Alignment.centerLeft, child: Text('Add to chat', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700))),
-                ),
-                tile(AttachmentKind.image, 'Photos', 'Images from your gallery', Icons.photo_outlined),
-                tile(AttachmentKind.video, 'Videos', 'Clips from your gallery', Icons.video_library_outlined),
-                tile(AttachmentKind.audio, 'Audio', 'Voice notes, recordings, music', Icons.graphic_eq_rounded),
-                tile(AttachmentKind.document, 'Files', 'PDFs, documents, text and code', Icons.attach_file_rounded),
-                const SizedBox(height: 6),
-              ],
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 0, 20, 4),
+              child: Align(alignment: Alignment.centerLeft, child: Text('Add to chat', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700))),
             ),
-          ),
+            tile(AttachmentKind.image, 'Photos', 'Images from your gallery', Icons.photo_outlined),
+            tile(AttachmentKind.video, 'Videos', 'Clips from your gallery', Icons.video_library_outlined),
+            tile(AttachmentKind.audio, 'Audio', 'Voice notes, recordings, music', Icons.graphic_eq_rounded),
+            tile(AttachmentKind.document, 'Files', 'PDFs, documents, text and code', Icons.attach_file_rounded),
+            const SizedBox(height: 6),
+          ],
         );
       },
     );

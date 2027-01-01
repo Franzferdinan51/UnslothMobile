@@ -64,6 +64,9 @@ lib/
 
 ## Changelog
 
+### 1.0.9+10
+- The paperclip "Add to chat" sheet (and the document viewer sheet) now use the shared `showStudioSheet` panel, so on iOS they sit on a mostly-opaque glass surface with the drag handle instead of a see-through modal over the chat.
+
 ### 1.0.8+9
 - Mid-stream server errors now surface instead of leaving a reply stuck on "the model spent the whole reply thinking": an SSE `{"error": …}` payload (for example LM Studio's `server is shutting down` when another model request restarts its engine mid-reply) is parsed, retried once automatically when no answer text has arrived yet, and shown with the real reason if the retry fails too.
 

@@ -8,6 +8,7 @@ import 'package:video_player/video_player.dart';
 
 import '../core/audio_format.dart';
 import '../core/chat_attachments.dart';
+import 'common.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
 
@@ -565,12 +566,10 @@ Future<void> openDocumentViewer(BuildContext context, ChatPart part) async {
   final bytes = attachmentBytes(part);
   final mime = part.mime ?? '';
   final isText = mime.startsWith('text/') || mime == 'application/json' || part.type == 'document' && !part.text.startsWith('data:');
-  await showModalBottomSheet<void>(
+  await showStudioSheet<void>(
     context: context,
     isScrollControlled: true,
-    showDragHandle: true,
-    builder: (ctx) => SafeArea(
-      child: ConstrainedBox(
+    builder: (ctx) => ConstrainedBox(
         constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.8),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(18, 0, 18, 16),
@@ -620,7 +619,6 @@ Future<void> openDocumentViewer(BuildContext context, ChatPart part) async {
           ),
         ),
       ),
-    ),
   );
 }
 
