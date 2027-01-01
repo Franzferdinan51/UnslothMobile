@@ -72,22 +72,26 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
   }
 
   Future<void> _load() async {
+    _store = context.read<AppState>().chatStore;
+    // Archived messages are readable even with no server connection.
+    final localMsgs = _thread == null ? <ChatMessage>[] : await _store!.messages(_thread!.id);
+    if (!mounted) return;
     final api = context.read<AppState>().api;
     if (api == null) {
       setState(() {
+        _messages = localMsgs;
         _loading = false;
-        _error = 'Not connected';
+        _error = localMsgs.isEmpty ? 'Not connected' : null;
       });
       return;
     }
-    _store = context.read<AppState>().chatStore;
     try {
       final models = await api.models();
       var providers = <StudioProvider>[];
       try {
         providers = await api.providers();
       } catch (_) {}
-      var msgs = _thread == null ? <ChatMessage>[] : await _store!.messages(_thread!.id);
+      var msgs = localMsgs;
       if (msgs.isEmpty && _thread != null) {
         // Nothing archived on this device yet (e.g. a chat from another
         // device): pull the server copy, then archive it locally.
@@ -95,7 +99,6 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
           msgs = await api.messages(_thread!.id);
           if (msgs.isNotEmpty) unawaited(_store!.save(_thread!, msgs));
         } catch (_) {}
-        msgs = msgs;
       }
       final loaded = models.where((m) => m.loaded).toList();
       // A thread keeps pointing at the model it used: a local id, or Studio's
@@ -135,7 +138,12 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = e.toString();
+        if (localMsgs.isNotEmpty) {
+          _messages = localMsgs;
+          _error = null; // offline read of the archived chat
+        } else {
+          _error = e.toString();
+        }
       });
     }
   }
