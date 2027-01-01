@@ -40,19 +40,32 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
   }
 
   Future<void> _refresh() async {
-    final api = context.read<AppState>().api;
-    if (api == null) {
+    final app = context.read<AppState>();
+    final api = app.api;
+    // The on-device archive loads instantly and never depends on the network.
+    final local = await app.chatStore.threads();
+    if (mounted && local.isNotEmpty) {
       setState(() {
+        _threads = local;
         _loading = false;
-        _error = 'Not connected';
+        _error = null;
       });
+    }
+    if (api == null) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = local.isEmpty ? 'Not connected' : null;
+        });
+      }
       return;
     }
     try {
       final results = await Future.wait([api.threads(), api.models()]);
       if (!mounted) return;
+      final merged = _mergeThreads(local, results[0] as List<ChatThread>);
       setState(() {
-        _threads = results[0] as List<ChatThread>;
+        _threads = merged;
         _models = results[1] as List<ModelInfo>;
         _loading = false;
         _error = null;
@@ -61,9 +74,21 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = e.toString();
+        // Server unreachable: keep showing the local archive instead of an error.
+        _error = _threads.isEmpty ? e.toString() : null;
       });
     }
+  }
+
+  /// Server threads plus local-only ones; on a shared id the newer copy wins.
+  List<ChatThread> _mergeThreads(List<ChatThread> local, List<ChatThread> server) {
+    final byId = <String, ChatThread>{for (final t in local) t.id: t};
+    for (final s in server) {
+      final l = byId[s.id];
+      if (l == null || s.updatedAt > l.updatedAt) byId[s.id] = s;
+    }
+    final out = byId.values.toList()..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    return out;
   }
 
   Future<void> _openThread(ChatThread? t) async {
@@ -91,8 +116,10 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
     );
     if (name == null || name.isEmpty) return;
     try {
+      final store = context.read<AppState>().chatStore;
       await api.renameThread(t.id, name);
       t.title = name;
+      await store.saveMeta(t);
       setState(() {});
     } catch (e) {
       if (mounted) toast(context, 'Rename failed: $e');
@@ -100,7 +127,8 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
   }
 
   Future<void> _delete(ChatThread t) async {
-    final api = context.read<AppState>().api;
+    final app = context.read<AppState>();
+    final api = app.api;
     if (api == null) return;
     final ok = await showDialog<bool>(
       context: context,
@@ -118,20 +146,28 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
       ),
     );
     if (ok != true) return;
+    String? serverErr;
     try {
       await api.deleteThread(t.id);
-      setState(() => _threads.removeWhere((x) => x.id == t.id));
     } catch (e) {
-      if (mounted) toast(context, 'Delete failed: $e');
+      serverErr = e.toString();
     }
+    // The device copy goes regardless, so the row disappears from the list.
+    await app.chatStore.delete(t.id);
+    if (!mounted) return;
+    setState(() => _threads.removeWhere((x) => x.id == t.id));
+    if (serverErr != null) toast(context, 'Removed on this device; server copy not deleted');
   }
 
   Future<void> _toggleArchive(ChatThread t) async {
     final api = context.read<AppState>().api;
     if (api == null) return;
     try {
+      final store = context.read<AppState>().chatStore;
       await api.setArchived(t.id, !t.archived);
-      setState(() => t.archived = !t.archived);
+      t.archived = !t.archived;
+      await store.saveMeta(t);
+      setState(() {});
       if (mounted) toast(context, t.archived ? 'Chat archived' : 'Chat restored');
     } catch (e) {
       if (mounted) toast(context, 'Archive failed: $e');

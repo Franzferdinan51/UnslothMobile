@@ -100,6 +100,17 @@ class ChatThread {
       );
 
   DateTime get updatedAtDate => DateTime.fromMillisecondsSinceEpoch(updatedAt);
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'modelId': modelId,
+        'modelType': modelType,
+        'archived': archived,
+        'createdAt': createdAt,
+        'updatedAt': updatedAt,
+        'messageCount': messageCount,
+      };
 }
 
 /// A piece of a message body: reasoning or visible text.
@@ -183,6 +194,34 @@ class ChatMessage {
         parts: parseContent(j['content']),
         createdAt: DateTime.fromMillisecondsSinceEpoch(_asInt(j['createdAt']) ?? DateTime.now().millisecondsSinceEpoch),
       );
+
+  /// Local archive shape (keeps tool cards too, which the Studio sync drops).
+  Map<String, dynamic> toLocalJson() => {
+        'id': id,
+        'role': role,
+        'createdAt': createdAt.millisecondsSinceEpoch,
+        'content': [
+          for (final p in parts) {'type': p.type, 'text': p.text}
+        ],
+        'tools': tools,
+        if (statusText != null) 'statusText': statusText,
+      };
+
+  factory ChatMessage.fromLocalJson(Map<String, dynamic> j) {
+    final m = ChatMessage(
+      id: _asString(j['id']),
+      role: _asString(j['role'], 'assistant'),
+      parts: parseContent(j['content']),
+      createdAt: DateTime.fromMillisecondsSinceEpoch(_asInt(j['createdAt']) ?? DateTime.now().millisecondsSinceEpoch),
+    );
+    if (j['tools'] is List) {
+      for (final t in j['tools'] as List) {
+        if (t is Map) m.tools.add(Map<String, dynamic>.from(t));
+      }
+    }
+    m.statusText = j['statusText'] is String ? j['statusText'] as String : null;
+    return m;
+  }
 
   /// The content shape the Studio "sync messages" endpoint expects.
   Map<String, dynamic> toSyncJson(String threadId) => {

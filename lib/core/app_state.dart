@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../theme/app_theme.dart';
 import 'api_client.dart';
+import 'chat_store.dart';
 import 'models.dart';
 
 /// Cross-screen application state: paired servers, active connection, theme.
@@ -33,6 +34,9 @@ class AppState extends ChangeNotifier {
 
   ThemeMode themeMode = ThemeMode.system;
   StudioPalette palette = studioPalettes.first;
+
+  /// On-device chat archive (source of truth; the Studio copy is best-effort).
+  final ChatStore chatStore = ChatStore();
 
   /// Tool names the user told the app to stop asking about ("Always allow").
   /// Persisted globally so the next chat and the next launch honour it too.

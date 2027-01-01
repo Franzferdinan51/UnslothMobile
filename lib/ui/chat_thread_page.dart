@@ -10,6 +10,7 @@ import 'package:provider/provider.dart';
 import '../core/api_client.dart';
 import '../core/chat_options.dart';
 import '../core/app_state.dart';
+import '../core/chat_store.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
@@ -33,6 +34,7 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
 
   ChatThread? _thread;
   List<ChatMessage> _messages = [];
+  ChatStore? _store;
   ModelInfo? _active;
   /// Set when the chat targets a model served by an external provider
   /// (OpenRouter, OpenAI, a Custom / LM Studio endpoint…). Such models are
@@ -63,6 +65,7 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
   @override
   void dispose() {
     _flushTimer?.cancel();
+    unawaited(_persistLocal()); // leaving mid-reply must not lose the chat
     _input.dispose();
     _scroll.dispose();
     super.dispose();
@@ -77,13 +80,23 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
       });
       return;
     }
+    _store = context.read<AppState>().chatStore;
     try {
       final models = await api.models();
       var providers = <StudioProvider>[];
       try {
         providers = await api.providers();
       } catch (_) {}
-      final msgs = _thread == null ? <ChatMessage>[] : await api.messages(_thread!.id);
+      var msgs = _thread == null ? <ChatMessage>[] : await _store!.messages(_thread!.id);
+      if (msgs.isEmpty && _thread != null) {
+        // Nothing archived on this device yet (e.g. a chat from another
+        // device): pull the server copy, then archive it locally.
+        try {
+          msgs = await api.messages(_thread!.id);
+          if (msgs.isNotEmpty) unawaited(_store!.save(_thread!, msgs));
+        } catch (_) {}
+        msgs = msgs;
+      }
       final loaded = models.where((m) => m.loaded).toList();
       // A thread keeps pointing at the model it used: a local id, or Studio's
       // synthetic external::<providerId>::<model> for provider-served models.
@@ -211,6 +224,7 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
     });
     _input.clear();
     _jumpToBottom();
+    unawaited(_persistLocal()); // the prompt is on disk before the model runs
 
     await _runCompletion(api, _messages.last);
   }
@@ -454,7 +468,6 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
           cur.parts.add(ChatPart('text', _stopRequested ? '(stopped)' : '(empty response)'));
         }
       }
-      await _persist(api);
     } catch (e) {
       cur.streaming = false;
       cur.statusText = null;
@@ -468,6 +481,8 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
       _sub = null;
       _cancelId = null;
       _done = null;
+      // Save whatever the turn produced — including a partial or failed reply.
+      await _persist(api);
       if (mounted) {
         setState(() => _sending = false);
         _stickBottom();
@@ -511,29 +526,50 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _persist(StudioApi api) async {
+  /// Creates the thread row for this chat the first time it is needed.
+  ChatThread _ensureThread() {
+    var t = _thread;
+    if (t != null) return t;
+    final first = _messages.firstWhere((m) => m.isUser, orElse: () => _messages.first);
+    var title = first.text.replaceAll('\n', ' ').trim();
+    if (title.length > 46) title = '${title.substring(0, 44)}…';
+    if (title.isEmpty) title = 'New Chat';
+    t = ChatThread(
+      id: '__LOCALID_${_id(8)}',
+      title: title,
+      modelId: _threadModelId,
+      createdAt: DateTime.now().millisecondsSinceEpoch,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+    );
+    _thread = t;
+    return t;
+  }
+
+  /// Archives the conversation on this device. Never touches the network.
+  Future<void> _persistLocal() async {
+    final store = _store;
+    if (store == null || _messages.isEmpty) return;
     try {
-      var t = _thread;
-      if (t == null) {
-        final first = _messages.firstWhere((m) => m.isUser, orElse: () => _messages.first);
-        var title = first.text.replaceAll('\n', ' ').trim();
-        if (title.length > 46) title = '${title.substring(0, 44)}…';
-        if (title.isEmpty) title = 'New Chat';
-        t = ChatThread(
-          id: '__LOCALID_${_id(8)}',
-          title: title,
-          modelId: _threadModelId,
-          createdAt: DateTime.now().millisecondsSinceEpoch,
-          updatedAt: DateTime.now().millisecondsSinceEpoch,
-        );
-        await api.saveThread(t);
-        _thread = t;
-      }
+      final t = _ensureThread();
+      t.updatedAt = DateTime.now().millisecondsSinceEpoch;
+      await store.save(t, _messages);
+    } catch (_) {}
+  }
+
+  /// Archives locally first, then mirrors to Studio on a best-effort basis.
+  /// A failed sync must never cost the user the conversation.
+  Future<void> _persist(StudioApi? api) async {
+    await _persistLocal();
+    if (api == null) return;
+    try {
+      final t = _thread;
+      if (t == null) return;
+      await api.saveThread(t);
       await api.syncMessages(t.id, _messages);
-      if (mounted) setState(() {});
-    } catch (e) {
-      if (mounted) toast(context, 'Chat saved locally only: $e');
+    } catch (_) {
+      // Server copy only; the local archive already holds this chat.
     }
+    if (mounted) setState(() {});
   }
 
   void _stop() {
