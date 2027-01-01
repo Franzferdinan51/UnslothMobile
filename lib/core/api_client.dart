@@ -20,8 +20,14 @@ class StudioApiException implements Exception {
 /// API key / session token as a bearer token.
 class StudioApi {
   final String baseUrl;
-  final String token;
+  /// Bearer credential. Mutable because a password session's short-lived
+  /// access token is rotated in place by the refresh hook.
+  String token;
   final http.Client _client = http.Client();
+
+  /// Called when the server answers 401; returns true when the credential was
+  /// renewed (e.g. via Studio's refresh token) and the request should retry.
+  Future<bool> Function()? onUnauthorized;
 
   StudioApi(this.baseUrl, this.token);
 
@@ -87,9 +93,20 @@ class StudioApi {
     return jsonDecode(utf8.decode(r.bodyBytes));
   }
 
+  /// Runs one HTTP call; on 401 asks [onUnauthorized] to renew the credential
+  /// and retries exactly once.
+  Future<http.Response> _send(Future<http.Response> Function() run) async {
+    var r = await run();
+    if (r.statusCode == 401 && onUnauthorized != null) {
+      final renewed = await onUnauthorized!();
+      if (renewed) r = await run();
+    }
+    return r;
+  }
+
   Future<dynamic> get(String path, {Map<String, dynamic>? query}) async {
     try {
-      final r = await _client.get(_uri(path, query), headers: _headers).timeout(const Duration(seconds: 40));
+      final r = await _send(() => _client.get(_uri(path, query), headers: _headers).timeout(const Duration(seconds: 40)));
       return _decode(r, path);
     } on SocketException catch (e) {
       throw StudioApiException('Cannot reach the server (${e.message})');
@@ -102,9 +119,9 @@ class StudioApi {
 
   Future<dynamic> post(String path, [Map<String, dynamic>? body, Duration? timeout]) async {
     try {
-      final r = await _client
+      final r = await _send(() => _client
           .post(_uri(path), headers: _headers, body: jsonEncode(body ?? const {}))
-          .timeout(timeout ?? const Duration(seconds: 90));
+          .timeout(timeout ?? const Duration(seconds: 90)));
       return _decode(r, path);
     } on SocketException catch (e) {
       throw StudioApiException('Cannot reach the server (${e.message})');
@@ -116,21 +133,21 @@ class StudioApi {
   }
 
   Future<dynamic> put(String path, [Map<String, dynamic>? body]) async {
-    final r = await _client
+    final r = await _send(() => _client
         .put(_uri(path), headers: _headers, body: jsonEncode(body ?? const {}))
-        .timeout(const Duration(seconds: 60));
+        .timeout(const Duration(seconds: 60)));
     return _decode(r, path);
   }
 
   Future<dynamic> patch(String path, [Map<String, dynamic>? body]) async {
-    final r = await _client
+    final r = await _send(() => _client
         .patch(_uri(path), headers: _headers, body: jsonEncode(body ?? const {}))
-        .timeout(const Duration(seconds: 60));
+        .timeout(const Duration(seconds: 60)));
     return _decode(r, path);
   }
 
   Future<dynamic> delete(String path, [Map<String, dynamic>? query]) async {
-    final r = await _client.delete(_uri(path, query), headers: _headers).timeout(const Duration(seconds: 60));
+    final r = await _send(() => _client.delete(_uri(path, query), headers: _headers).timeout(const Duration(seconds: 60)));
     return _decode(r, path);
   }
 
@@ -141,6 +158,26 @@ class StudioApi {
   Future<Map<String, dynamic>> authStatus() async {
     final j = await get('/api/auth/status');
     return j is Map ? Map<String, dynamic>.from(j) : {};
+  }
+
+  /// Exchanges a Studio refresh token for a fresh access+refresh pair.
+  /// Single-use on the server: the returned refresh token replaces the old one.
+  static Future<Map<String, dynamic>> refreshSession(String baseUrl, String refreshToken) async {
+    final c = http.Client();
+    try {
+      final r = await c
+          .post(Uri.parse('$baseUrl/api/auth/refresh'),
+              headers: const {'Content-Type': 'application/json', 'Accept': 'application/json'},
+              body: jsonEncode({'refresh_token': refreshToken}))
+          .timeout(const Duration(seconds: 30));
+      if (r.statusCode >= 400) {
+        throw StudioApiException('Session refresh failed (HTTP ${r.statusCode})', status: r.statusCode);
+      }
+      final j = jsonDecode(utf8.decode(r.bodyBytes));
+      return j is Map ? Map<String, dynamic>.from(j) : <String, dynamic>{};
+    } finally {
+      c.close();
+    }
   }
 
   Future<Map<String, dynamic>> login(String username, String password) async {
@@ -453,7 +490,7 @@ class StudioApi {
       if (cancelId != null) 'cancel_id': cancelId,
       ...?options,
     };
-    final req = http.Request('POST', _uri('/api/inference/chat/completions'))
+    http.Request buildRequest() => http.Request('POST', _uri('/api/inference/chat/completions'))
       ..headers.addAll({
         'Authorization': 'Bearer $token',
         'Content-Type': 'application/json',
@@ -464,7 +501,15 @@ class StudioApi {
       ..body = jsonEncode(payload);
 
     try {
-      final resp = await client.send(req);
+      var resp = await client.send(buildRequest());
+      if (resp.statusCode == 401 && onUnauthorized != null) {
+        try {
+          await resp.stream.drain<void>();
+        } catch (_) {}
+        if (await onUnauthorized!()) {
+          resp = await client.send(buildRequest());
+        }
+      }
       if (resp.statusCode >= 400) {
         final body = await resp.stream.bytesToString();
         String msg = 'HTTP ${resp.statusCode}';

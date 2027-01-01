@@ -26,6 +26,9 @@ class ServerConfig {
   String name;
   String url;
   String token;
+  /// Studio session refresh token (password sign-in only). Kept in secure
+  /// storage alongside [token], never in the plain server list.
+  String refreshToken;
   String authKind; // 'key' | 'password'
   String username;
   DateTime lastSeen;
@@ -36,6 +39,7 @@ class ServerConfig {
     required this.name,
     required this.url,
     this.token = '',
+    this.refreshToken = '',
     this.authKind = 'key',
     this.username = '',
     DateTime? lastSeen,

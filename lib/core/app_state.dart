@@ -47,8 +47,10 @@ class AppState extends ChangeNotifier {
       }
     }
     for (final s in servers) {
-      final t = await _readToken(s.id);
+      final t = await _readSecret(_tokenPrefKey(s.id));
       if (t != null && t.isNotEmpty) s.token = t;
+      final r = await _readSecret(_refreshPrefKey(s.id));
+      if (r != null && r.isNotEmpty) s.refreshToken = r;
     }
     final activeId = _prefs!.getString(_kActiveId);
     active = servers.where((s) => s.id == activeId).firstOrNull;
@@ -70,39 +72,88 @@ class AppState extends ChangeNotifier {
   }
 
   String _tokenPrefKey(String id) => 'unsloth.token.$id';
+  String _refreshPrefKey(String id) => 'unsloth.refresh.$id';
 
-  Future<void> _writeToken(String id, String token) async {
-    if (token.isEmpty) {
+  Future<void> _writeToken(String id, String token) => _writeSecret(_tokenPrefKey(id), token);
+
+  /// Stores a credential in the Keychain / Keystore, with an app-private prefs
+  /// fallback when the keychain is unusable (verified by reading back).
+  Future<void> _writeSecret(String key, String value) async {
+    if (value.isEmpty) {
       try {
-        await _secure.delete(key: _tokenPrefKey(id));
+        await _secure.delete(key: key);
       } catch (_) {}
-      await _prefs?.remove(_tokenPrefKey(id));
+      await _prefs?.remove(key);
       return;
     }
     var stored = false;
     try {
-      await _secure.write(key: _tokenPrefKey(id), value: token);
-      // Read back: on iOS without the keychain-access-groups entitlement the
-      // write "succeeds" but nothing is actually stored. Verify, and fall
-      // back to app-private prefs when the keychain is unusable.
-      final back = await _secure.read(key: _tokenPrefKey(id));
-      stored = back == token;
+      await _secure.write(key: key, value: value);
+      final back = await _secure.read(key: key);
+      stored = back == value;
     } catch (_) {
       stored = false;
     }
     if (stored) {
-      await _prefs?.remove(_tokenPrefKey(id));
+      await _prefs?.remove(key);
     } else {
-      await _prefs?.setString(_tokenPrefKey(id), token);
+      await _prefs?.setString(key, value);
     }
   }
 
-  Future<String?> _readToken(String id) async {
+  Future<String?> _readSecret(String key) async {
     try {
-      final t = await _secure.read(key: _tokenPrefKey(id));
+      final t = await _secure.read(key: key);
       if (t != null && t.isNotEmpty) return t;
     } catch (_) {}
-    return _prefs?.getString(_tokenPrefKey(id));
+    return _prefs?.getString(key);
+  }
+
+  /// Gives [a] a credential-renewal hook for [cfg], so an expired password
+  /// session (Studio access tokens live ~60 minutes) renews itself mid-flight.
+  void _attachAuth(StudioApi a, ServerConfig cfg) {
+    a.onUnauthorized = () async {
+      final ok = await _refreshSession(cfg);
+      if (ok) a.token = cfg.token;
+      return ok;
+    };
+  }
+
+  final Map<String, Future<bool>> _refreshing = {};
+
+  Future<bool> _refreshSession(ServerConfig cfg) {
+    final inFlight = _refreshing[cfg.id];
+    if (inFlight != null) return inFlight;
+    final fut = _doRefresh(cfg);
+    _refreshing[cfg.id] = fut;
+    fut.whenComplete(() => _refreshing.remove(cfg.id));
+    return fut;
+  }
+
+  Future<bool> _doRefresh(ServerConfig cfg) async {
+    if (cfg.refreshToken.isEmpty) return false;
+    try {
+      final res = await StudioApi.refreshSession(StudioApi.normalizeUrl(cfg.url), cfg.refreshToken);
+      final newTok = (res['access_token'] ?? res['token'] ?? res['accessToken'] ?? '').toString();
+      final newRefresh = (res['refresh_token'] ?? '').toString();
+      if (newTok.isEmpty) return false;
+      cfg.token = newTok;
+      if (newRefresh.isNotEmpty) {
+        cfg.refreshToken = newRefresh;
+        await _writeSecret(_refreshPrefKey(cfg.id), newRefresh);
+      }
+      await _writeToken(cfg.id, newTok);
+      if (active?.id == cfg.id) {
+        api?.token = newTok;
+        connected = true;
+        connectError = null;
+      }
+      await _save();
+      notifyListeners();
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<void> _save() async {
@@ -209,12 +260,14 @@ class AppState extends ChangeNotifier {
           .replaceAll(RegExp(r'\s+'), '')
           .replaceAll(RegExp(r'''^["']+|["']+$'''), '');
       var usedKind = authKind;
+      var refreshToken = '';
 
       // --api/studio/update-status is auth-gated; use it to test the credential.
       final probe = StudioApi(norm, authToken);
       if (authKind == 'password') {
         final res = await probe.login(username.trim().isEmpty ? 'unsloth' : username.trim(), password);
         authToken = (res['access_token'] ?? res['token'] ?? res['accessToken'] ?? '').toString();
+        refreshToken = (res['refresh_token'] ?? '').toString();
         if (authToken.isEmpty) {
           connecting = false;
           notifyListeners();
@@ -234,6 +287,7 @@ class AppState extends ChangeNotifier {
       cfg
         ..url = norm
         ..token = authToken
+        ..refreshToken = refreshToken.isNotEmpty ? refreshToken : (authKind == 'password' ? cfg.refreshToken : '')
         ..authKind = usedKind
         ..username = username.trim()
         ..lastSeen = DateTime.now()
@@ -241,6 +295,8 @@ class AppState extends ChangeNotifier {
         ..name = name.isEmpty ? cfg.name : name;
       if (!servers.contains(cfg)) servers.add(cfg);
       await _writeToken(cfg.id, authToken);
+      if (cfg.refreshToken.isNotEmpty) await _writeSecret(_refreshPrefKey(cfg.id), cfg.refreshToken);
+      _attachAuth(authed, cfg);
       active = cfg;
       api = authed;
       connected = true;
@@ -275,6 +331,7 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     try {
       final probe = StudioApi.fromServer(cfg);
+      _attachAuth(probe, cfg);
       final info = await probe.updateStatus();
       api = probe;
       connected = true;
@@ -312,6 +369,7 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     try {
       final probe = StudioApi.fromServer(s);
+      _attachAuth(probe, s);
       final info = await probe.updateStatus();
       if (active?.id != s.id) return;
       api = probe;
@@ -327,7 +385,9 @@ class AppState extends ChangeNotifier {
         connected = false;
         if (e is StudioApiException) {
           connectError = e.status == 401
-              ? 'The server rejected the saved API key (401). Paste a fresh key below and tap Connect.'
+              ? (s.authKind == 'password'
+                  ? 'Your Studio sign-in expired and could not be renewed automatically. Sign in again with your password below (or paste an API key).'
+                  : 'The server rejected the saved API key (401). Paste a fresh key below and tap Connect.')
               : '${e.message} (HTTP ${e.status})';
         } else {
           connectError = 'Could not reach ${s.url} — check Tailscale/LAN and that Studio is running. ($e)';
@@ -351,6 +411,7 @@ class AppState extends ChangeNotifier {
   Future<void> removeServer(ServerConfig s) async {
     servers.remove(s);
     await _writeToken(s.id, '');
+    await _writeSecret(_refreshPrefKey(s.id), '');
     if (active?.id == s.id) {
       active = servers.isEmpty ? null : servers.first;
       connected = false;
@@ -370,7 +431,9 @@ class AppState extends ChangeNotifier {
       await api?.post('/api/auth/logout');
     } catch (_) {}
     cfg.token = '';
+    cfg.refreshToken = '';
     await _writeToken(cfg.id, '');
+    await _writeSecret(_refreshPrefKey(cfg.id), '');
     connected = false;
     api = null;
     serverVersion = '';

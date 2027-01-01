@@ -40,7 +40,11 @@ class UnslothApp extends StatelessWidget {
       builder: (context, child) => AmbientBackdrop(child: child ?? const SizedBox.shrink()),
       home: !app.ready
           ? const _Splash()
-          : (app.connected && app.api != null ? const HomeShell() : const PairingPage()),
+          : app.connected && app.api != null
+              ? const HomeShell()
+              : (app.connecting && app.api == null && app.connectError == null && app.active != null
+                  ? const _Splash()
+                  : const PairingPage()),
     );
   }
 }
