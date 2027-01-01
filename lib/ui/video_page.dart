@@ -8,8 +8,13 @@ import 'package:video_player/video_player.dart';
 
 import '../core/api_client.dart';
 import '../core/app_state.dart';
+import '../services/create_prompt_store.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
+import 'media_save.dart';
+import 'create_actions.dart';
+import 'create_prompt_sheets.dart';
+import 'create_widgets.dart';
 
 class _VidTab {
   final String id;
@@ -65,6 +70,7 @@ class _VideoPageState extends State<VideoPage> {
   bool _restyling = false;
   String? _restyleResult;
 
+  final _promptStore = CreatePromptStore();
   bool _generating = false;
   bool _cancelRequested = false;
   int _genId = 0;
@@ -89,10 +95,47 @@ class _VideoPageState extends State<VideoPage> {
   void initState() {
     super.initState();
     _load();
+    CreateActions.instance.videoHandoff.addListener(_onVideoHandoff);
+    CreateActions.instance.promptFill.addListener(_onPromptFill);
+  }
+
+  void _onVideoHandoff() {
+    final h = CreateActions.instance.videoHandoff.value;
+    if (h == null || !mounted) return;
+    setState(() {
+      _tab = h.videoTab;
+      if (h.firstFrame != null) _firstFrame = h.firstFrame;
+      if (h.clip != null) _clip = h.clip;
+    });
+    final label = _vidTabs.firstWhere((t) => t.id == h.videoTab, orElse: () => _vidTabs.first).label;
+    toast(context, h.videoTab == 'continue' ? 'Clip ready to continue' : 'Ready in $label');
+  }
+
+  void _onPromptFill() {
+    final h = CreateActions.instance.promptFill.value;
+    if (h == null || h.kind != 'video' || !mounted) return;
+    setState(() {
+      _prompt.text = h.text;
+      _prompt.selection = TextSelection.collapsed(offset: h.text.length);
+    });
+  }
+
+  void _applyVideoPreset(Map<String, dynamic> p) {
+    setState(() {
+      final w = p['width'] is num ? (p['width'] as num).toDouble() : null;
+      final h = p['height'] is num ? (p['height'] as num).toDouble() : null;
+      if (w != null && h != null && h > 0) {
+        final r = w / h;
+        _aspectRatio = r >= 1.45 ? '16:9' : (r >= 1.05 ? '4:3' : (r < 0.8 ? '9:16' : '1:1'));
+      }
+      if (p['durationSeconds'] is num) _duration = (p['durationSeconds'] as num).toDouble().clamp(1.0, 10.0);
+    });
   }
 
   @override
   void dispose() {
+    CreateActions.instance.videoHandoff.removeListener(_onVideoHandoff);
+    CreateActions.instance.promptFill.removeListener(_onPromptFill);
     _prompt.dispose();
     _negative.dispose();
     _restyleSeed.dispose();
@@ -185,6 +228,7 @@ class _VideoPageState extends State<VideoPage> {
       toast(context, 'Describe the video first');
       return;
     }
+    unawaited(_promptStore.recordPrompt('video', prompt));
     if (!_loaded) {
       toast(context, 'Load a video model in Studio first');
       return;
@@ -670,6 +714,20 @@ class _VideoPageState extends State<VideoPage> {
                 children: [
                   Expanded(
                     child: OutlinedButton.icon(
+                      icon: const Icon(Icons.download_rounded, size: 18),
+                      label: const Text('Save'),
+                      onPressed: () => saveMediaBytes(
+                        context,
+                        api,
+                        url: url,
+                        fileName: '${id.isEmpty ? 'video' : id}.mp4',
+                        mimeType: 'video/mp4',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton.icon(
                       icon: const Icon(Icons.copy_rounded, size: 18),
                       label: const Text('Copy prompt'),
                       onPressed: () {
@@ -754,65 +812,24 @@ class _VideoPageState extends State<VideoPage> {
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       children: [
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: [
-              for (final t in _vidTabs)
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: ChoiceChip(
-                    avatar: Icon(t.icon, size: 16),
-                    label: Text(t.label),
-                    selected: _tab == t.id,
-                    showCheckmark: false,
-                    onSelected: (_) => setState(() => _tab = t.id),
-                  ),
-                ),
-            ],
-          ),
+        const SizedBox(height: 4),
+        buildToolChipWrap<_VidTab>(
+          items: _vidTabs,
+          selectedId: _tab,
+          idOf: (t) => t.id,
+          labelOf: (t) => t.label,
+          iconOf: (t) => t.icon,
+          onSelected: (id) => setState(() => _tab = id),
         ),
-        SectionHeader(
-          'Video model',
-          action: IconButton(
-            icon: const Icon(Icons.refresh_rounded),
-            tooltip: 'Refresh',
-            onPressed: _load,
-          ),
-        ),
-        StudioCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  StatusPill(
-                    label: _loaded ? 'Loaded' : 'Not loaded',
-                    color: _loaded ? StudioColors.success : StudioColors.warning,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      _loaded
-                          ? (repo.isNotEmpty ? repo : (family.isNotEmpty ? family : 'Video model loaded'))
-                          : 'Load a video model in Unsloth Studio on your Mac (Video tab), then tap refresh.',
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 13, height: 1.35),
-                    ),
-                  ),
-                ],
-              ),
-              if (families.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: families.take(6).map((f) => Chip(label: Text(f, maxLines: 1, overflow: TextOverflow.ellipsis))).toList(),
-                ),
-              ],
-            ],
-          ),
+        CompactModelStatusBar(
+          title: 'Video model',
+          icon: Icons.movie_creation_outlined,
+          loaded: _loaded,
+          repo: repo,
+          family: family,
+          families: families,
+          onRefresh: _load,
+          loadEndpoint: '/api/inference/video/load',
         ),
         if (_error != null) ...[
           const SizedBox(height: 12),
@@ -898,6 +915,25 @@ class _VideoPageState extends State<VideoPage> {
                             const Center(
                               child: Icon(Icons.play_circle_filled_rounded, size: 40, color: Colors.white),
                             ),
+                            Positioned(
+                              top: 6,
+                              right: 6,
+                              child: Tooltip(
+                                message: 'Continue this clip',
+                                child: Material(
+                                  color: Colors.black.withValues(alpha: 0.6),
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: InkWell(
+                                    onTap: () => CreateActions.instance.sendClipToContinue(item),
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: const Padding(
+                                      padding: EdgeInsets.all(5),
+                                      child: Icon(Icons.forward_rounded, size: 17, color: Colors.white),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
                           ],
                         ),
                       ),
@@ -932,9 +968,21 @@ class _VideoPageState extends State<VideoPage> {
     if (_tab == 'restyle') return _restyleBody(api);
 
     return [
-      const SizedBox(height: 10),
+      const SizedBox(height: 4),
       Text(tab.hint, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: context.colors.onSurface.withValues(alpha: 0.65))),
-      const SizedBox(height: 12),
+      GenerationPresetBar(
+        kind: 'video',
+        buildCurrentParams: () => {
+          'negativePrompt': _negative.text,
+          'width': _aspectRatio == '16:9' ? 768 : (_aspectRatio == '9:16' ? 432 : 640),
+          'height': _aspectRatio == '16:9' ? 432 : (_aspectRatio == '9:16' ? 768 : 640),
+          'durationSeconds': _duration,
+          'steps': 8,
+          'guidance': 1.0,
+        },
+        onApply: (p, _) => _applyVideoPreset(p),
+      ),
+      const SizedBox(height: 6),
       if (_tab == 'animate') ...[
         if (_loaded && !_cap('supports_first_frame')) _capNote('This model does not take a first frame — use Create instead.'),
         _frameCard(api, first: true),
@@ -982,7 +1030,12 @@ class _VideoPageState extends State<VideoPage> {
           border: const OutlineInputBorder(),
         ),
       ),
-      const SizedBox(height: 8),
+      PromptAssistStrip(
+        controller: _prompt,
+        kind: 'video',
+        onChanged: () => setState(() {}),
+      ),
+      const SizedBox(height: 4),
       TextButton.icon(
         icon: Icon(_showNegative ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 18),
         label: const Text('Negative prompt'),
@@ -1010,7 +1063,7 @@ class _VideoPageState extends State<VideoPage> {
               max: 10,
               divisions: 9,
               label: '${_duration.round()} s',
-              onChanged: _loaded ? (v) => setState(() => _duration = v) : null,
+              onChanged: (v) => setState(() => _duration = v),
             ),
           ),
           SizedBox(width: 44, child: Text('${_duration.round()} s', textAlign: TextAlign.end)),
@@ -1023,12 +1076,15 @@ class _VideoPageState extends State<VideoPage> {
           return ChoiceChip(
             label: Text(ar),
             selected: _aspectRatio == ar,
-            onSelected: _loaded ? (_) => setState(() => _aspectRatio = ar) : null,
+            onSelected: (_) => setState(() => _aspectRatio = ar),
           );
         }).toList(),
       ),
       const SizedBox(height: 12),
-      FilledButton.icon(
+      SizedBox(
+        width: double.infinity,
+        child: FilledButton.icon(
+          style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
         icon: Icon(switch (_tab) {
           'animate' => Icons.movie_filter_rounded,
           'reference' => Icons.collections_bookmark_rounded,
@@ -1042,6 +1098,7 @@ class _VideoPageState extends State<VideoPage> {
           _ => 'Generate',
         }),
         onPressed: (_generating || _preparing || !_loaded || _prompt.text.trim().isEmpty) ? null : _start,
+        ),
       ),
     ];
   }

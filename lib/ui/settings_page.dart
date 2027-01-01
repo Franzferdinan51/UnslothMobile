@@ -27,10 +27,19 @@ class _SettingsPageState extends State<SettingsPage> with AutomaticKeepAliveClie
   @override
   bool get wantKeepAlive => true;
 
+  bool _notifGranted = false;
+
   @override
   void initState() {
     super.initState();
     _loadKeys();
+    _refreshNotifPermission();
+  }
+
+  Future<void> _refreshNotifPermission() async {
+    final n = context.read<AppState>().replyNotifier;
+    final ok = await n.permissionGranted();
+    if (mounted) setState(() => _notifGranted = ok);
   }
 
   Future<void> _loadKeys() async {
@@ -204,6 +213,83 @@ class _SettingsPageState extends State<SettingsPage> with AutomaticKeepAliveClie
                   style: TextStyle(fontSize: 12, color: scheme.onSurface.withValues(alpha: 0.55)),
                 ),
               ],
+            ),
+          ),
+          const SectionHeader('Notifications'),
+          StudioCard(
+            padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
+            child: ListenableBuilder(
+              listenable: app.replyNotifier,
+              builder: (context, _) {
+                final n = app.replyNotifier;
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      value: n.enabled,
+                      onChanged: (v) async {
+                        await n.setEnabled(v);
+                        if (v) {
+                          var ok = await n.permissionGranted();
+                          if (!ok) ok = await n.requestPermission();
+                          if (mounted) setState(() => _notifGranted = ok);
+                          if (context.mounted && !ok) {
+                            toast(context, 'Notifications are blocked — allow them for Unsloth Studio in system settings');
+                          }
+                        } else if (mounted) {
+                          setState(() => _notifGranted = false);
+                        }
+                      },
+                      title: const Text('Reply notifications', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                      subtitle: const Text(
+                        'Alert me when a reply finishes while the app is in the background. Tap the alert to open that chat.',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ),
+                    if (n.enabled && !_notifGranted)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'System notifications are off for this app.',
+                                style: TextStyle(fontSize: 12, color: scheme.onSurface.withValues(alpha: 0.6)),
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: () async {
+                                final ok = await n.requestPermission();
+                                if (mounted) setState(() => _notifGranted = ok);
+                              },
+                              child: const Text('Allow'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    Row(
+                      children: [
+                        TextButton.icon(
+                          onPressed: () async {
+                            final ok = await n.showTest();
+                            if (context.mounted) toast(context, ok ? 'Test notification sent' : 'Could not post a notification');
+                          },
+                          icon: const Icon(Icons.notifications_active_outlined, size: 16),
+                          label: const Text('Send test'),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Android also shows a silent ongoing notice while a reply is generating in the background.',
+                            style: TextStyle(fontSize: 11.5, color: scheme.onSurface.withValues(alpha: 0.5)),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                );
+              },
             ),
           ),
           const SectionHeader('Server'),

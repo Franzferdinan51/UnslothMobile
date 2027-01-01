@@ -63,11 +63,7 @@ class ChatOptions {
   })  : tools = tools ?? <String>{'web_search', 'code_execution', 'image_generation'},
         mcpServerIds = mcpServerIds ?? <String>{};
 
-  bool get hasTools =>
-      tools.isNotEmpty ||
-      deepResearch ||
-      (mcpEnabled && mcpServerIds.isNotEmpty) ||
-      searchKnowledge;
+  bool get hasTools => tools.isNotEmpty || deepResearch || mcpEnabled || searchKnowledge;
 
   /// Short labels of the tools that are switched on, for the composer chips.
   List<String> get activeChips => [
@@ -75,7 +71,7 @@ class ChatOptions {
         if (tools.contains('code_execution')) 'Code',
         if (tools.contains('image_generation')) 'Images',
         if (searchKnowledge) 'Knowledge',
-        if (mcpEnabled && mcpServerIds.isNotEmpty) 'MCP',
+        if (mcpEnabled) 'MCP',
         if (deepResearch) 'Deep research',
       ];
 
@@ -99,6 +95,54 @@ class ChatOptions {
         maxTokens: maxTokens,
         seed: seed,
       );
+
+  /// Round-trip shape for per-chat persistence (SharedPreferences).
+  Map<String, dynamic> toJson() => {
+        'systemPrompt': systemPrompt,
+        'thinking': thinking,
+        'reasoningEffort': reasoningEffort,
+        'tools': tools.toList(),
+        'deepResearch': deepResearch,
+        'mcpEnabled': mcpEnabled,
+        'mcpServerIds': mcpServerIds.toList(),
+        'permissionMode': permissionMode,
+        'searchKnowledge': searchKnowledge,
+        if (kbId != null) 'kbId': kbId,
+        'ragTopK': ragTopK,
+        'temperature': temperature,
+        'topP': topP,
+        'topK': topK,
+        'minP': minP,
+        'repetitionPenalty': repetitionPenalty,
+        if (maxTokens != null) 'maxTokens': maxTokens,
+        if (seed != null) 'seed': seed,
+      };
+
+  factory ChatOptions.fromJson(Map<String, dynamic> j) {
+    final d = ChatOptions();
+    double asD(dynamic v, double f) => v is num ? v.toDouble() : f;
+    int? asI(dynamic v) => v is num ? v.toInt() : (v is String ? int.tryParse(v) : null);
+    return ChatOptions(
+      systemPrompt: j['systemPrompt'] is String ? j['systemPrompt'] as String : d.systemPrompt,
+      thinking: j['thinking'] is bool ? j['thinking'] as bool : d.thinking,
+      reasoningEffort: j['reasoningEffort'] is String ? j['reasoningEffort'] as String : d.reasoningEffort,
+      tools: j['tools'] is List ? (j['tools'] as List).map((e) => '$e').toSet() : d.tools,
+      deepResearch: j['deepResearch'] is bool ? j['deepResearch'] as bool : d.deepResearch,
+      mcpEnabled: j['mcpEnabled'] is bool ? j['mcpEnabled'] as bool : d.mcpEnabled,
+      mcpServerIds: j['mcpServerIds'] is List ? (j['mcpServerIds'] as List).map((e) => '$e').toSet() : <String>{},
+      permissionMode: j['permissionMode'] is String ? j['permissionMode'] as String : d.permissionMode,
+      searchKnowledge: j['searchKnowledge'] is bool ? j['searchKnowledge'] as bool : d.searchKnowledge,
+      kbId: j['kbId'] is String ? j['kbId'] as String : null,
+      ragTopK: asI(j['ragTopK']) ?? d.ragTopK,
+      temperature: asD(j['temperature'], d.temperature),
+      topP: asD(j['topP'], d.topP),
+      topK: asD(j['topK'], d.topK),
+      minP: asD(j['minP'], d.minP),
+      repetitionPenalty: asD(j['repetitionPenalty'], d.repetitionPenalty),
+      maxTokens: asI(j['maxTokens']),
+      seed: asI(j['seed']),
+    );
+  }
 
   /// Extra fields merged into the chat completion request body.
   Map<String, dynamic> toRequest() {
@@ -130,7 +174,9 @@ class ChatOptions {
       ];
       m['enable_tools'] = true;
       m['enabled_tools'] = enabled;
-      m['mcp_enabled'] = mcpEnabled && mcpServerIds.isNotEmpty;
+      // Flipping MCP on is enough: no ids means every enabled server on the
+      // Studio host is used (mcp_server_ids narrows it to a picked subset).
+      m['mcp_enabled'] = mcpEnabled;
       if (mcpEnabled && mcpServerIds.isNotEmpty) {
         m['mcp_server_ids'] = mcpServerIds.toList();
       }

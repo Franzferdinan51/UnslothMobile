@@ -39,6 +39,7 @@ class UnslothApp extends StatelessWidget {
     final app = context.watch<AppState>();
     return MaterialApp(
       title: 'Unsloth Studio',
+      navigatorKey: app.navigatorKey,
       debugShowCheckedModeBanner: false,
       themeMode: app.themeMode,
       theme: buildStudioTheme(brightness: Brightness.light, palette: app.palette, glass: isGlassPlatform),

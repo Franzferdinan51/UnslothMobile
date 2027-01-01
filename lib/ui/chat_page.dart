@@ -1,13 +1,19 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
+import '../core/chat_store.dart';
 import '../core/chat_run.dart';
 import '../core/models.dart';
+import '../core/api_client.dart';
+import '../core/api_ext_create.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
 import '../widgets/model_picker.dart';
 import 'chat_thread_page.dart';
+import 'media_save.dart';
 
 class ChatPage extends StatefulWidget {
   const ChatPage({super.key});
@@ -34,6 +40,13 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
   AppState? _app;
   Set<String> _workingIds = {};
   final ScrollController _listScroll = ScrollController();
+  List<String> _pinnedIds = const [];
+  Set<String> _contentMatchIds = const {};
+  Set<String> _localMatchIds = const {};
+  Map<String, ThreadPreview> _previews = {};
+  Map<String, ThreadPreview> _serverPreviews = {};
+  Timer? _searchDebounce;
+  bool _pinsBusy = false;
 
   @override
   void initState() {
@@ -41,14 +54,157 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
     _app = context.read<AppState>();
     _app!.runs.addListener(_onRunsChanged);
     _refresh();
+    _loadPins();
   }
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _app?.runs.removeListener(_onRunsChanged);
     _searchController.dispose();
     _listScroll.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadPins() async {
+    final api = _app?.api;
+    if (api == null) return;
+    try {
+      final pins = await api.loadChatPins();
+      if (mounted) setState(() => _pinnedIds = pins);
+    } catch (_) {
+      // Pins unavailable (offline or older server): keep local list order.
+    }
+  }
+
+  Future<void> _togglePin(ChatThread t) async {
+    final api = context.read<AppState>().api;
+    if (api == null || _pinsBusy) return;
+    final nextPinned = !_pinnedIds.contains(t.id);
+    _pinsBusy = true;
+    setState(() {
+      _pinnedIds = computeNextPins(_pinnedIds, t.id, nextPinned);
+    });
+    try {
+      final authoritative = await api.setChatPinned(t.id, nextPinned);
+      if (mounted) setState(() => _pinnedIds = authoritative);
+    } on StudioApiException catch (e) {
+      if (mounted) {
+        setState(() => _pinnedIds = computeNextPins(_pinnedIds, t.id, !nextPinned));
+        toast(context, 'Could not update pin: ${e.message}');
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _pinnedIds = computeNextPins(_pinnedIds, t.id, !nextPinned));
+        toast(context, 'Pin sync failed — check connection');
+      }
+    } finally {
+      _pinsBusy = false;
+    }
+  }
+
+  void _onSearchChanged(String v) {
+    setState(() => _filter = v);
+    _searchDebounce?.cancel();
+    final q = v.trim();
+    if (q.length < 2) {
+      if (_contentMatchIds.isNotEmpty || _localMatchIds.isNotEmpty) {
+        setState(() {
+          _contentMatchIds = const {};
+          _localMatchIds = const {};
+        });
+      }
+      return;
+    }
+    _searchDebounce = Timer(const Duration(milliseconds: 350), () async {
+      // Local archive search works offline and answers instantly.
+      final store = _app?.chatStore;
+      if (store != null) {
+        try {
+          final local = await store.searchIds(q);
+          if (mounted && _filter.trim() == q) {
+            setState(() => _localMatchIds = local);
+          }
+        } catch (_) {}
+      }
+      final api = _app?.api;
+      if (api == null) return;
+      try {
+        final ids = await api.searchChatMessageThreadIds(q);
+        if (mounted && _filter.trim() == q) {
+          setState(() => _contentMatchIds = ids);
+        }
+      } catch (_) {
+        // Search endpoint unavailable: title filter still works.
+      }
+    });
+  }
+
+  Future<void> _exportThread(ChatThread t) async {
+    final api = context.read<AppState>().api;
+    if (api == null) {
+      toast(context, 'Connect to Studio to export this chat');
+      return;
+    }
+    try {
+      final msgs = await api.messages(t.id);
+      if (!mounted) return;
+      final md = buildChatMarkdown(t, msgs);
+      showStudioSheet<void>(
+        context: context,
+        builder: (ctx) => SizedBox(
+          height: MediaQuery.sizeOf(ctx).height * 0.76,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Padding(
+                padding: EdgeInsets.fromLTRB(18, 6, 18, 8),
+                child: Text('Export chat transcript', style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700)),
+              ),
+              Expanded(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(horizontal: 18),
+                  child: SelectableText(md, style: const TextStyle(fontSize: 12.5, height: 1.4, fontFamily: 'monospace')),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 22),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.copy_rounded, size: 18),
+                        label: const Text('Copy Markdown'),
+                        onPressed: () {
+                          Clipboard.setData(ClipboardData(text: md));
+                          toast(context, 'Markdown copied to clipboard');
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: FilledButton.icon(
+                        icon: const Icon(Icons.save_alt_rounded, size: 18),
+                        label: const Text('Save .md'),
+                        onPressed: () async {
+                          final safe = t.title.replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_').replaceAll(RegExp(r'^_+|_+$'), '');
+                          final name = '${safe.isEmpty ? 'chat' : safe}.md';
+                          await saveMediaBytesDirect(ctx, bytes: Uint8List.fromList(md.codeUnits), fileName: name, mimeType: 'text/markdown');
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    } on StudioApiException catch (e) {
+      if (mounted) toast(context, 'Export failed: ${e.message}');
+    } catch (e) {
+      if (mounted) toast(context, 'Export failed: $e');
+    }
   }
 
   /// Rebuilds when a reply starts or makes progress, and reloads the list from
@@ -137,12 +293,16 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
     final api = app.api;
     // The on-device archive loads instantly and never depends on the network.
     final local = await app.chatStore.threads();
-    if (mounted && local.isNotEmpty) {
-      setState(() {
-        _threads = local;
-        _loading = false;
-        _error = null;
-      });
+    final previews = await app.chatStore.previews();
+    if (mounted) {
+      setState(() => _previews = previews);
+      if (local.isNotEmpty) {
+        setState(() {
+          _threads = local;
+          _loading = false;
+          _error = null;
+        });
+      }
     }
     if (api == null) {
       if (mounted) {
@@ -163,6 +323,7 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
         _loading = false;
         _error = null;
       });
+      _loadServerPreviews(api, merged);
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -170,6 +331,34 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
         // Server unreachable: keep showing the local archive instead of an error.
         _error = _threads.isEmpty ? e.toString() : null;
       });
+    }
+  }
+
+  ThreadPreview? _previewFor(ChatThread t) => _previews[t.id] ?? _serverPreviews[t.id];
+
+  /// Message counts for every server thread + one-line previews for the newest
+  /// threads that have no local archive yet (Studio serves both in batch).
+  Future<void> _loadServerPreviews(StudioApi api, List<ChatThread> threads) async {
+    if (threads.isEmpty) return;
+    try {
+      final counts = await api.chatMessageCounts([for (final t in threads) t.id]);
+      if (!mounted) return;
+      setState(() {
+        for (final t in _threads) {
+          final c = counts[t.id];
+          if (c != null) t.messageCount = c;
+        }
+      });
+      final need = [
+        for (final t in threads.take(15))
+          if (!_previews.containsKey(t.id) && !_serverPreviews.containsKey(t.id)) t.id,
+      ];
+      if (need.isEmpty) return;
+      final previews = await api.chatThreadPreviews(need);
+      if (!mounted || previews.isEmpty) return;
+      setState(() => _serverPreviews = {..._serverPreviews, ...previews});
+    } catch (_) {
+      // Counts and previews are a nicety; the list works without them.
     }
   }
 
@@ -312,6 +501,23 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
             },
           ),
           ListTile(
+            leading: Icon(_pinnedIds.contains(t.id) ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+                color: _pinnedIds.contains(t.id) ? Theme.of(ctx).colorScheme.primary : null),
+            title: Text(_pinnedIds.contains(t.id) ? 'Unpin' : 'Pin to top'),
+            onTap: () {
+              Navigator.pop(ctx);
+              _togglePin(t);
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.ios_share_rounded),
+            title: const Text('Export transcript'),
+            onTap: () {
+              Navigator.pop(ctx);
+              _exportThread(t);
+            },
+          ),
+          ListTile(
             leading: const Icon(Icons.delete_outline_rounded, color: StudioColors.danger),
             title: const Text('Delete', style: TextStyle(color: StudioColors.danger)),
             onTap: () {
@@ -349,6 +555,42 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
   Widget _threadCard(ChatThread t) {
     final scheme = context.colors;
     final modelLabel = t.modelId.isEmpty ? null : _prettyModel(t.modelId);
+    final localPreview = _previews[t.id];
+    final preview = localPreview ?? _serverPreviews[t.id];
+    final count = (localPreview?.count ?? 0) > 0
+        ? localPreview!.count
+        : (t.messageCount > 0 ? t.messageCount : (preview?.count ?? 0));
+    final card = _threadCardBody(t, scheme, modelLabel, preview, count);
+    return Dismissible(
+      key: ValueKey('swipe-${t.id}'),
+      direction: DismissDirection.endToStart,
+      background: Container(
+        alignment: Alignment.centerRight,
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        decoration: BoxDecoration(
+          color: (t.archived ? scheme.primary : StudioColors.warning).withValues(alpha: 0.16),
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(t.archived ? 'Restore' : 'Archive',
+                style: TextStyle(fontWeight: FontWeight.w600, color: scheme.onSurface.withValues(alpha: 0.75))),
+            const SizedBox(width: 8),
+            Icon(t.archived ? Icons.unarchive_outlined : Icons.archive_outlined, size: 20,
+                color: scheme.onSurface.withValues(alpha: 0.7)),
+          ],
+        ),
+      ),
+      confirmDismiss: (_) async {
+        await _toggleArchive(t);
+        return false; // the list rebuilds itself from state
+      },
+      child: card,
+    );
+  }
+
+  Widget _threadCardBody(ChatThread t, ColorScheme scheme, String? modelLabel, ThreadPreview? preview, int count) {
     return GestureDetector(
       onLongPress: () => _showThreadActions(t),
       child: StudioCard(
@@ -391,11 +633,21 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
                       ],
                     ],
                   ),
-                  const SizedBox(height: 4),
+                  if (preview != null && preview.text.isNotEmpty) ...[
+                    const SizedBox(height: 3),
+                    Text(
+                      preview.text,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12.5, color: scheme.onSurface.withValues(alpha: 0.62)),
+                    ),
+                  ],
+                  const SizedBox(height: 5),
                   Row(
                     children: [
                       if (modelLabel != null) ...[
                         Flexible(
+                          flex: 2,
                           child: Container(
                             padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                             decoration: BoxDecoration(
@@ -416,9 +668,13 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
                         ),
                         const SizedBox(width: 6),
                       ],
-                      Text(
-                        Fmt.relTime(t.updatedAtDate),
-                        style: TextStyle(fontSize: 12, color: scheme.onSurface.withValues(alpha: 0.52)),
+                      Flexible(
+                        child: Text(
+                          '${Fmt.relTime(t.updatedAtDate)}${count > 0 ? ' · $count msg${count == 1 ? '' : 's'}' : ''}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, color: scheme.onSurface.withValues(alpha: 0.52)),
+                        ),
                       ),
                       if (t.archived) ...[
                         const SizedBox(width: 6),
@@ -428,6 +684,16 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
                   ),
                 ],
               ),
+            ),
+            IconButton(
+              tooltip: _pinnedIds.contains(t.id) ? 'Unpin chat' : 'Pin chat',
+              icon: Icon(
+                _pinnedIds.contains(t.id) ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+                size: 19,
+                color: _pinnedIds.contains(t.id) ? scheme.primary : scheme.onSurface.withValues(alpha: 0.35),
+              ),
+              onPressed: () => _togglePin(t),
+              visualDensity: VisualDensity.compact,
             ),
             IconButton(
               icon: Icon(Icons.more_horiz_rounded, size: 20, color: scheme.onSurface.withValues(alpha: 0.45)),
@@ -457,11 +723,21 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
       if (_scope == 1 && t.archived) return false;
       if (_scope == 2 && !t.archived) return false;
       if (_filter.trim().isEmpty) return true;
-      return t.title.toLowerCase().contains(_filter.toLowerCase());
+      final needle = _filter.toLowerCase();
+      return t.title.toLowerCase().contains(needle) ||
+          _contentMatchIds.contains(t.id) ||
+          _localMatchIds.contains(t.id) ||
+          (_previewFor(t)?.text.toLowerCase().contains(needle) ?? false);
     }).toList();
 
+    final pinnedSet = _pinnedIds.toSet();
+    final pinnedShown = shown.where((t) => pinnedSet.contains(t.id)).toList();
+    final unpinnedShown = shown.where((t) => !pinnedSet.contains(t.id)).toList();
     final groups = <String, List<ChatThread>>{};
-    for (final t in shown) {
+    if (pinnedShown.isNotEmpty) {
+      groups['Pinned'] = sortPinnedFirst(pinnedShown, _pinnedIds, (t) => t.id);
+    }
+    for (final t in unpinnedShown) {
       groups.putIfAbsent(_dayGroup(t.updatedAtDate), () => []).add(t);
     }
 
@@ -585,17 +861,21 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
               const SizedBox(height: 14),
               TextField(
                 controller: _searchController,
-                onChanged: (v) => setState(() => _filter = v),
+                onChanged: _onSearchChanged,
                 decoration: InputDecoration(
-                  hintText: 'Search chats',
+                  hintText: 'Search titles & messages (works offline)…',
                   prefixIcon: const Icon(Icons.search_rounded, size: 20),
                   suffixIcon: _filter.isEmpty
                       ? null
                       : IconButton(
                           icon: const Icon(Icons.close_rounded, size: 18),
                           onPressed: () {
+                            _searchDebounce?.cancel();
                             _searchController.clear();
-                            setState(() => _filter = '');
+                            setState(() {
+                              _filter = '';
+                              _contentMatchIds = const {};
+                            });
                           },
                         ),
                   isDense: true,
@@ -614,6 +894,12 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
                   ),
                 ),
               ),
+              if (_filter.trim().length >= 2 && _contentMatchIds.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6, left: 4),
+                  child: Text('Includes message-content matches in ${_contentMatchIds.length} chat(s)',
+                      style: TextStyle(fontSize: 11.5, color: scheme.primary)),
+                ),
               const SizedBox(height: 12),
               SegmentedButton<int>(
                 segments: [

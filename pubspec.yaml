@@ -1,7 +1,7 @@
 name: unsloth_studio
 description: "Unsloth Studio mobile — native Android and iOS client for a locally running Unsloth Studio server."
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.0.1+2
 
 environment:
   sdk: ^3.13.5
@@ -21,6 +21,7 @@ dependencies:
   audioplayers: ^6.8.1
   file_picker: ^13.6.3
   wakelock_plus: ^1.8.2
+  flutter_local_notifications: ^22.3.1
 
 dev_dependencies:
   flutter_test:

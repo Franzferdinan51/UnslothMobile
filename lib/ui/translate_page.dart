@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -7,6 +8,9 @@ import '../core/app_state.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
+import '../services/create_prompt_store.dart';
+import 'create_actions.dart';
+import 'create_prompt_sheets.dart';
 
 /// Translate tab: streaming chat-based text translation.
 class TranslatePage extends StatefulWidget {
@@ -50,12 +54,14 @@ class _TranslatePageState extends State<TranslatePage> with AutomaticKeepAliveCl
 
   @override
   void initState() {
+    CreateActions.instance.promptFill.addListener(_onPromptFill);
     super.initState();
     _loadModels();
   }
 
   @override
   void dispose() {
+    CreateActions.instance.promptFill.removeListener(_onPromptFill);
     _input.dispose();
     super.dispose();
   }
@@ -115,6 +121,7 @@ class _TranslatePageState extends State<TranslatePage> with AutomaticKeepAliveCl
     if (api == null || _streaming) return;
     final text = _input.text.trim();
     if (text.isEmpty) return;
+    unawaited(CreatePromptStore().recordPrompt('translate', text));
     setState(() {
       _streaming = true;
       _stopRequested = false;
@@ -153,11 +160,24 @@ class _TranslatePageState extends State<TranslatePage> with AutomaticKeepAliveCl
   }
 
   void _swapLanguages() {
-    if (_source == 'Auto detect') return;
     setState(() {
-      final tmp = _source;
-      _source = _target;
-      _target = tmp;
+      if (_source == 'Auto detect') {
+        _source = _target;
+        _target = 'English';
+      } else {
+        final tmp = _source;
+        _source = _target;
+        _target = tmp;
+      }
+    });
+  }
+
+  void _onPromptFill() {
+    final h = CreateActions.instance.promptFill.value;
+    if (h == null || h.kind != 'translate' || !mounted) return;
+    setState(() {
+      _input.text = h.text;
+      _input.selection = TextSelection.collapsed(offset: h.text.length);
     });
   }
 
@@ -259,6 +279,29 @@ class _TranslatePageState extends State<TranslatePage> with AutomaticKeepAliveCl
           ],
         ),
         const SizedBox(height: 14),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final pair in [
+                ('EN', 'ES', 'English', 'Spanish'),
+                ('EN', 'JA', 'English', 'Japanese'),
+                ('EN', 'FR', 'English', 'French'),
+                ('EN', 'DE', 'English', 'German'),
+                ('ES', 'EN', 'Spanish', 'English'),
+              ])
+                ActionChip(
+                  label: Text('${pair.$1} → ${pair.$2}', style: const TextStyle(fontSize: 11.5)),
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  onPressed: () => setState(() {
+                    _source = pair.$3;
+                    _target = pair.$4;
+                  }),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
         TextField(
           controller: _input,
           minLines: 4,
@@ -276,6 +319,11 @@ class _TranslatePageState extends State<TranslatePage> with AutomaticKeepAliveCl
                   ),
           ),
         ),
+          PromptAssistStrip(
+            controller: _input,
+            kind: 'translate',
+            onChanged: () => setState(() {}),
+          ),
         const SizedBox(height: 14),
         if (_streaming)
           FilledButton.icon(

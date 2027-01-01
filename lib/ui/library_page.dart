@@ -1,10 +1,16 @@
+import 'dart:io';
+
+import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:video_player/video_player.dart';
 
 import '../core/api_client.dart';
+import '../core/api_ext_media.dart';
 import '../core/app_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
+import 'media_save.dart';
 
 /// Extra Library calls, built on [StudioApi]'s public verbs.
 extension LibraryApi on StudioApi {
@@ -83,6 +89,8 @@ class _LibraryPageState extends State<LibraryPage> with AutomaticKeepAliveClient
   String? _error;
   final _searchController = TextEditingController();
   String _query = '';
+  String _kindFilter = 'all';
+  bool _favoritesOnly = false;
 
   @override
   bool get wantKeepAlive => true;
@@ -134,24 +142,49 @@ class _LibraryPageState extends State<LibraryPage> with AutomaticKeepAliveClient
   }
 
   List<Map<String, dynamic>> get _filtered {
+    var out = _items;
+    if (_kindFilter != 'all') {
+      out = out.where((m) => libraryKindOf(m) == _kindFilter).toList();
+    }
+    if (_favoritesOnly) {
+      out = out.where((m) => _bool(m, 'favorite')).toList();
+    }
     final q = _query.trim().toLowerCase();
-    if (q.isEmpty) return _items;
-    return _items.where((m) {
+    if (q.isEmpty) return out;
+    return out.where((m) {
+      final media = m['media'] is Map ? Map<String, dynamic>.from(m['media'] as Map) : <String, dynamic>{};
+      final audio = m['audio'] is Map ? Map<String, dynamic>.from(m['audio'] as Map) : <String, dynamic>{};
       return _str(m, 'name').toLowerCase().contains(q) ||
           _str(m, 'fileName').toLowerCase().contains(q) ||
           _str(m, 'contentType').toLowerCase().contains(q) ||
-          _str(m, 'id').toLowerCase().contains(q);
+          _str(m, 'id').toLowerCase().contains(q) ||
+          _str(media, 'prompt').toLowerCase().contains(q) ||
+          _str(audio, 'model').toLowerCase().contains(q);
     }).toList();
   }
 
   Future<void> _openDetail(Map<String, dynamic> item) async {
-    final api = context.read<AppState>().api!;
+    final api = context.read<AppState>().api;
+    if (api == null) return;
     final id = _str(item, 'id');
     await showStudioSheet<void>(
       scroll: true,
       context: context,
       builder: (_) => _LibraryDetailSheet(
         item: item,
+        onToggleFavorite: (bool fav) async {
+          await api.patchLibraryItem(id: id, favorite: fav);
+          if (!mounted) return;
+          await _refresh();
+        },
+        onPreview: () => _openPreview(item),
+        onSave: () => saveMediaBytes(
+          context,
+          api,
+          url: _str(item, 'fileUrl'),
+          fileName: _str(item, 'fileName').isEmpty ? '$id.bin' : _str(item, 'fileName'),
+          mimeType: _str(item, 'contentType').isEmpty ? 'application/octet-stream' : _str(item, 'contentType'),
+        ),
         onDelete: () async {
           final ok = await showDialog<bool>(
             context: context,
@@ -180,6 +213,17 @@ class _LibraryPageState extends State<LibraryPage> with AutomaticKeepAliveClient
     );
   }
 
+  Future<void> _openPreview(Map<String, dynamic> item) async {
+    final api = context.read<AppState>().api;
+    if (api == null) return;
+    await showStudioSheet<void>(
+      scroll: true,
+      isScrollControlled: true,
+      context: context,
+      builder: (_) => _LibraryPreviewSheet(item: item),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     super.build(context);
@@ -197,6 +241,32 @@ class _LibraryPageState extends State<LibraryPage> with AutomaticKeepAliveClient
                 prefixIcon: Icon(Icons.search_rounded, size: 20),
                 isDense: true,
               ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final (id, label) in const [
+                  ('all', 'All'),
+                  ('image', 'Images'),
+                  ('video', 'Videos'),
+                  ('audio', 'Audio'),
+                  ('other', 'Other'),
+                ])
+                  FilterChip(
+                    label: Text(label),
+                    selected: _kindFilter == id,
+                    onSelected: (_) => setState(() => _kindFilter = id),
+                  ),
+                FilterChip(
+                  label: const Text('Favorites'),
+                  selected: _favoritesOnly,
+                  onSelected: (v) => setState(() => _favoritesOnly = v),
+                ),
+              ],
             ),
           ),
           Expanded(child: _buildBody()),
@@ -323,14 +393,50 @@ class _LibraryCard extends StatelessWidget {
   }
 }
 
-class _LibraryDetailSheet extends StatelessWidget {
+class _LibraryDetailSheet extends StatefulWidget {
   final Map<String, dynamic> item;
   final Future<void> Function() onDelete;
+  final Future<void> Function(bool fav) onToggleFavorite;
+  final Future<void> Function() onPreview;
+  final Future<void> Function() onSave;
 
-  const _LibraryDetailSheet({required this.item, required this.onDelete});
+  const _LibraryDetailSheet({
+    required this.item,
+    required this.onDelete,
+    required this.onToggleFavorite,
+    required this.onPreview,
+    required this.onSave,
+  });
+
+  @override
+  State<_LibraryDetailSheet> createState() => _LibraryDetailSheetState();
+}
+
+class _LibraryDetailSheetState extends State<_LibraryDetailSheet> {
+  late bool _favorite = _bool(widget.item, 'favorite');
+  bool _busy = false;
+
+  Future<void> _toggleFavorite() async {
+    final next = !_favorite;
+    setState(() {
+      _favorite = next; // optimistic
+      _busy = true;
+    });
+    try {
+      await widget.onToggleFavorite(next);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _favorite = !next); // rollback
+        toast(context, e is StudioApiException ? e.message : 'Could not update favorite: $e');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
+    final item = widget.item;
     final scheme = context.colors;
     final media = item['media'] is Map ? Map<String, dynamic>.from(item['media'] as Map) : <String, dynamic>{};
     final audio = item['audio'] is Map ? Map<String, dynamic>.from(item['audio'] as Map) : <String, dynamic>{};
@@ -343,9 +449,23 @@ class _LibraryDetailSheet extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            _str(item, 'name').isEmpty ? 'Untitled' : _str(item, 'name'),
-            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  _str(item, 'name').isEmpty ? 'Untitled' : _str(item, 'name'),
+                  style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                ),
+              ),
+              IconButton(
+                icon: Icon(
+                  _favorite ? Icons.star_rounded : Icons.star_border_rounded,
+                  color: _favorite ? StudioColors.warning : null,
+                ),
+                tooltip: _favorite ? 'Remove from favorites' : 'Add to favorites',
+                onPressed: _busy ? null : _toggleFavorite,
+              ),
+            ],
           ),
           const SizedBox(height: 10),
           KVRow('Type', _itemType(item)),
@@ -357,13 +477,33 @@ class _LibraryDetailSheet extends StatelessWidget {
           KVRow('File', _str(item, 'fileName').isEmpty ? '—' : _str(item, 'fileName')),
           KVRow('Created', _dateText(item, 'createdAt')),
           KVRow('Updated', _dateText(item, 'updatedAt')),
-          KVRow('Favorite', _bool(item, 'favorite') ? 'Yes' : 'No'),
+          KVRow('Favorite', _favorite ? 'Yes' : 'No'),
           KVRow('Archived', _bool(item, 'archived') ? 'Yes' : 'No'),
           const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: widget.onPreview,
+                  icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                  label: const Text('Preview'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: widget.onSave,
+                  icon: const Icon(Icons.download_rounded, size: 18),
+                  label: const Text('Save file'),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
           SizedBox(
             width: double.infinity,
             child: OutlinedButton.icon(
-              onPressed: onDelete,
+              onPressed: widget.onDelete,
               icon: const Icon(Icons.delete_outline_rounded, size: 18),
               label: const Text('Delete item'),
               style: OutlinedButton.styleFrom(foregroundColor: StudioColors.danger),
@@ -377,5 +517,137 @@ class _LibraryDetailSheet extends StatelessWidget {
         ],
       ),
     );
+  }
+}
+
+/// In-app preview for a library item: images stream through the thumbnail
+/// endpoint, audio/video are fetched with the auth header into a temp file
+/// and played locally (external browsers can't send the Authorization header).
+class _LibraryPreviewSheet extends StatefulWidget {
+  final Map<String, dynamic> item;
+  const _LibraryPreviewSheet({required this.item});
+
+  @override
+  State<_LibraryPreviewSheet> createState() => _LibraryPreviewSheetState();
+}
+
+class _LibraryPreviewSheetState extends State<_LibraryPreviewSheet> {
+  final _audio = AudioPlayer();
+  VideoPlayerController? _video;
+  bool _loading = true;
+  String? _error;
+  bool _playing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final api = context.read<AppState>().api;
+    if (api == null) {
+      if (mounted) setState(() { _loading = false; _error = 'Not connected'; });
+      return;
+    }
+    final kind = libraryKindOf(widget.item);
+    if (kind == 'image') {
+      if (mounted) setState(() => _loading = false);
+      return;
+    }
+    try {
+      final bytes = await api.libraryDownloadBytes(_str(widget.item, 'id'));
+      if (!mounted) return;
+      final ext = _str(widget.item, 'fileName').contains('.')
+          ? _str(widget.item, 'fileName').split('.').last.toLowerCase()
+          : (kind == 'video' ? 'mp4' : 'mp3');
+      final dir = Directory('${Directory.systemTemp.path}/unsloth_studio');
+      if (!await dir.exists()) await dir.create(recursive: true);
+      final file = File('${dir.path}/preview_${_str(widget.item, 'id')}.$ext');
+      await file.writeAsBytes(bytes, flush: true);
+      if (kind == 'video') {
+        _video = VideoPlayerController.file(file);
+        await _video!.initialize();
+        await _video!.play();
+      } else {
+        await _audio.play(DeviceFileSource(file.path));
+      }
+      if (mounted) setState(() { _loading = false; _playing = true; });
+    } catch (e) {
+      if (mounted) setState(() { _loading = false; _error = e is StudioApiException ? e.message : '$e'; });
+    }
+  }
+
+  @override
+  void dispose() {
+    _audio.dispose();
+    _video?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final api = context.read<AppState>().api;
+    final kind = libraryKindOf(widget.item);
+    if (_loading) return const SizedBox(height: 200, child: Center(child: CircularProgressIndicator()));
+    if (_error != null) return ErrorBox(_error!, onRetry: _load);
+    if (kind == 'image' && api != null) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(16),
+        child: Image.network(
+          '${api.baseUrl}/api/library/items/stream?id=${Uri.encodeQueryComponent(_str(widget.item, 'id'))}',
+          headers: {'Authorization': 'Bearer ${api.token}'},
+          fit: BoxFit.contain,
+          width: double.infinity,
+          errorBuilder: (_, _, _) => const SizedBox(
+            height: 200,
+            child: Center(child: Icon(Icons.broken_image_outlined, size: 40)),
+          ),
+        ),
+      );
+    }
+    if (kind == 'video' && _video != null) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(16),
+            child: AspectRatio(
+              aspectRatio: _video!.value.aspectRatio,
+              child: VideoPlayer(_video!),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              IconButton(
+                icon: Icon(_playing ? Icons.pause_rounded : Icons.play_arrow_rounded),
+                onPressed: () {
+                  if (_playing) { _video!.pause(); } else { _video!.play(); }
+                  setState(() => _playing = !_playing);
+                },
+              ),
+              const Text('Video preview'),
+            ],
+          ),
+        ],
+      );
+    }
+    if (kind == 'audio') {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            icon: Icon(_playing ? Icons.pause_rounded : Icons.play_arrow_rounded, size: 36),
+            onPressed: () async {
+              if (_playing) { await _audio.pause(); } else { await _audio.resume(); }
+              if (mounted) setState(() => _playing = !_playing);
+            },
+          ),
+          const Text('Audio preview'),
+        ],
+      );
+    }
+    return const Text('Preview is not available for this item type.');
   }
 }

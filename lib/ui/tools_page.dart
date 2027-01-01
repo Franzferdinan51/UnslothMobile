@@ -32,6 +32,28 @@ extension ToolsApi on StudioApi {
     return out;
   }
 
+  /// PUT /api/prompts/entries/{entry_id}
+  Future<void> putPromptEntry(Map<String, dynamic> entry) async {
+    final id = (entry['id'] ?? '').toString();
+    await put('/api/prompts/entries/${Uri.encodeComponent(id)}', entry);
+  }
+
+  /// DELETE /api/prompts/entries/{entry_id}
+  Future<void> deletePromptEntry(String id) async {
+    await delete('/api/prompts/entries/${Uri.encodeComponent(id)}');
+  }
+
+  /// PUT /api/prompts/lists/{list_id}
+  Future<void> putPromptList(Map<String, dynamic> list) async {
+    final id = (list['id'] ?? '').toString();
+    await put('/api/prompts/lists/${Uri.encodeComponent(id)}', list);
+  }
+
+  /// DELETE /api/prompts/lists/{list_id}
+  Future<void> deletePromptList(String id) async {
+    await delete('/api/prompts/lists/${Uri.encodeComponent(id)}');
+  }
+
   /// GET /api/skills -> bare JSON array of skill records.
   Future<List<Map<String, dynamic>>> fetchSkills() async {
     final j = await get('/api/skills');
@@ -85,6 +107,31 @@ extension ToolsApi on StudioApi {
     final body = <String, dynamic>{'url': url};
     if (serverId != null && serverId.isNotEmpty) body['server_id'] = serverId;
     final j = await post('/api/mcp/servers/test', body);
+    return j is Map ? Map<String, dynamic>.from(j) : <String, dynamic>{};
+  }
+
+  /// POST /api/mcp/servers/ -> created server record.
+  Future<Map<String, dynamic>> createMcpServer({
+    required String displayName,
+    required String url,
+    Map<String, String>? headers,
+    bool isEnabled = true,
+    bool useOauth = false,
+  }) async {
+    final body = <String, dynamic>{
+      'display_name': displayName,
+      'url': url,
+      'is_enabled': isEnabled,
+      'use_oauth': useOauth,
+    };
+    if (headers != null && headers.isNotEmpty) body['headers'] = headers;
+    final j = await post('/api/mcp/servers/', body);
+    return j is Map ? Map<String, dynamic>.from(j) : <String, dynamic>{};
+  }
+
+  /// PUT /api/mcp/servers/{server_id} with body {is_enabled: enabled}.
+  Future<Map<String, dynamic>> setMcpServerEnabled(String serverId, bool enabled) async {
+    final j = await put('/api/mcp/servers/${Uri.encodeComponent(serverId)}', {'is_enabled': enabled});
     return j is Map ? Map<String, dynamic>.from(j) : <String, dynamic>{};
   }
 }
@@ -195,17 +242,92 @@ class _PromptsPageState extends State<PromptsPage> with AutomaticKeepAliveClient
             const Text('Prompt', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
             const SizedBox(height: 4),
             Text(_str(e, 'text'), style: const TextStyle(fontSize: 13, height: 1.45)),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      _openEntryForm(e);
+                    },
+                    icon: const Icon(Icons.edit_outlined, size: 18),
+                    label: const Text('Edit'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () => _deleteEntry(e),
+                    icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                    label: const Text('Delete'),
+                    style: OutlinedButton.styleFrom(foregroundColor: StudioColors.danger),
+                  ),
+                ),
+              ],
+            ),
           ],
         ),
       ),
     );
   }
 
+  void _openEntryForm([Map<String, dynamic>? entry]) {
+    showStudioSheet<void>(
+      scroll: true,
+      context: context,
+      builder: (_) => _PromptEntryForm(
+        initial: entry,
+        onChanged: (message) async {
+          if (!mounted) return;
+          toast(context, message);
+          await _refresh();
+        },
+      ),
+    );
+  }
+
+  Future<void> _deleteEntry(Map<String, dynamic> e) async {
+    Navigator.of(context).pop();
+    final id = _str(e, 'id');
+    if (id.isEmpty) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete prompt?'),
+        content: Text('“${_str(e, 'name').isEmpty ? 'Untitled prompt' : _str(e, 'name')}” will be removed from the server.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Delete')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await context.read<AppState>().api!.deletePromptEntry(id);
+      if (!mounted) return;
+      toast(context, 'Deleted prompt');
+      await _refresh();
+    } catch (e) {
+      if (!mounted) return;
+      toast(context, e is StudioApiException ? e.message : 'Delete failed: $e');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     super.build(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('Prompts')),
+      appBar: AppBar(
+        title: const Text('Prompts'),
+        actions: [
+          IconButton(
+            tooltip: 'New prompt',
+            icon: const Icon(Icons.add_rounded),
+            onPressed: () => _openEntryForm(),
+          ),
+        ],
+      ),
       body: Column(
         children: [
           Padding(
@@ -633,6 +755,7 @@ class _McpServersPageState extends State<McpServersPage> with AutomaticKeepAlive
   final Set<String> _loadingTools = {};
   final Map<String, String> _testResultById = {};
   final Set<String> _testing = {};
+  final Set<String> _toggling = {};
 
   @override
   bool get wantKeepAlive => true;
@@ -727,11 +850,64 @@ class _McpServersPageState extends State<McpServersPage> with AutomaticKeepAlive
     }
   }
 
+  Future<void> _toggleServer(Map<String, dynamic> server, bool enabled) async {
+    final api = context.read<AppState>().api;
+    if (api == null) return;
+    final id = _str(server, 'id');
+    if (id.isEmpty || _toggling.contains(id)) return;
+    final before = _bool(server, 'is_enabled');
+    setState(() {
+      _toggling.add(id);
+      server['is_enabled'] = enabled;
+    });
+    try {
+      final updated = await api.setMcpServerEnabled(id, enabled);
+      if (!mounted) return;
+      setState(() {
+        for (final e in updated.entries) {
+          server[e.key] = e.value;
+        }
+        server['is_enabled'] = updated['is_enabled'] is bool ? updated['is_enabled'] as bool : enabled;
+        _toggling.remove(id);
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        server['is_enabled'] = before;
+        _toggling.remove(id);
+      });
+      toast(context, e is StudioApiException ? e.message : 'Could not update server: $e');
+    }
+  }
+
+  Future<void> _openAddServer() async {
+    await showStudioSheet<void>(
+      scroll: true,
+      context: context,
+      builder: (_) => _AddMcpServerSheet(
+        onCreated: (name) async {
+          if (!mounted) return;
+          toast(context, 'Added ${name.isEmpty ? 'server' : name}');
+          await _refresh();
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     super.build(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('MCP Servers')),
+      appBar: AppBar(
+        title: const Text('MCP Servers'),
+        actions: [
+          IconButton(
+            tooltip: 'Add server',
+            icon: const Icon(Icons.add_rounded),
+            onPressed: _openAddServer,
+          ),
+        ],
+      ),
       body: _buildBody(),
     );
   }
@@ -745,8 +921,12 @@ class _McpServersPageState extends State<McpServersPage> with AutomaticKeepAlive
       return EmptyState(
         icon: Icons.dns_outlined,
         title: 'No MCP servers',
-        message: 'MCP servers configured on the Studio server will show up here.',
-        action: FilledButton(onPressed: _refresh, child: const Text('Refresh')),
+        message: 'Add a remote MCP server, or one configured on the Studio server will show up here.',
+        action: FilledButton.icon(
+          onPressed: _openAddServer,
+          icon: const Icon(Icons.add_rounded, size: 18),
+          label: const Text('Add server'),
+        ),
       );
     }
     return RefreshIndicator(
@@ -766,6 +946,8 @@ class _McpServersPageState extends State<McpServersPage> with AutomaticKeepAlive
                 loadingTools: _loadingTools.contains(_str(s, 'id')),
                 testResult: _testResultById[_str(s, 'id')],
                 testing: _testing.contains(_str(s, 'id')),
+                busy: _toggling.contains(_str(s, 'id')),
+                onEnabledChanged: (v) => _toggleServer(s, v),
                 onToggleExpand: () => _toggleExpand(s),
                 onTest: () => _testServer(s),
               ),
@@ -783,6 +965,8 @@ class _McpServerCard extends StatelessWidget {
   final bool loadingTools;
   final String? testResult;
   final bool testing;
+  final bool busy;
+  final ValueChanged<bool> onEnabledChanged;
   final VoidCallback onToggleExpand;
   final VoidCallback onTest;
 
@@ -793,6 +977,8 @@ class _McpServerCard extends StatelessWidget {
     required this.loadingTools,
     required this.testResult,
     required this.testing,
+    required this.busy,
+    required this.onEnabledChanged,
     required this.onToggleExpand,
     required this.onTest,
   });
@@ -847,6 +1033,16 @@ class _McpServerCard extends StatelessWidget {
                       ],
                     ),
                   ),
+                  if (busy)
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(0, 4, 8, 0),
+                      child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+                    )
+                  else
+                    Switch(
+                      value: _bool(server, 'is_enabled'),
+                      onChanged: (v) => onEnabledChanged(v),
+                    ),
                   Icon(
                     expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded,
                     color: scheme.onSurface.withValues(alpha: 0.45),
@@ -967,6 +1163,356 @@ class _McpToolRow extends StatelessWidget {
             const SizedBox(width: 6),
             const StatusPill(label: 'Destructive', color: StudioColors.danger),
           ],
+        ],
+      ),
+    );
+  }
+}
+
+class _PromptEntryForm extends StatefulWidget {
+  final Map<String, dynamic>? initial;
+  final Future<void> Function(String message) onChanged;
+
+  const _PromptEntryForm({this.initial, required this.onChanged});
+
+  @override
+  State<_PromptEntryForm> createState() => _PromptEntryFormState();
+}
+
+class _PromptEntryFormState extends State<_PromptEntryForm> {
+  static const _kinds = <String>['image', 'video', 'audio', 'music'];
+
+  late final TextEditingController _name;
+  late final TextEditingController _text;
+  late final TextEditingController _itemId;
+  String? _kind;
+  bool _busy = false;
+  String? _error;
+
+  bool get _isEdit => widget.initial != null;
+
+  @override
+  void initState() {
+    super.initState();
+    final e = widget.initial ?? const <String, dynamic>{};
+    _name = TextEditingController(text: _str(e, 'name'));
+    _text = TextEditingController(text: _str(e, 'text'));
+    _itemId = TextEditingController(text: _str(e, 'itemId'));
+    final k = _str(e, 'kind');
+    _kind = _kinds.contains(k) ? k : null;
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _text.dispose();
+    _itemId.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (_busy) return;
+    final name = _name.text.trim();
+    final text = _text.text.trim();
+    if (name.isEmpty || text.isEmpty) {
+      setState(() => _error = 'Name and prompt text are required.');
+      return;
+    }
+    final api = context.read<AppState>().api;
+    if (api == null) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final initial = widget.initial;
+    final id = initial != null && _str(initial, 'id').isNotEmpty
+        ? _str(initial, 'id')
+        : 'p${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}';
+    final created = initial != null && _num(initial, 'createdAt') != null ? _num(initial, 'createdAt')!.toInt() : now;
+    final entry = <String, dynamic>{
+      'id': id,
+      'name': name,
+      'text': _text.text,
+      'createdAt': created,
+      'updatedAt': now,
+    };
+    if (_kind != null) entry['kind'] = _kind;
+    final itemId = _itemId.text.trim();
+    if (itemId.isNotEmpty) entry['itemId'] = itemId;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await api.putPromptEntry(entry);
+      if (!mounted) return;
+      final cb = widget.onChanged;
+      Navigator.of(context).pop();
+      cb(_isEdit ? 'Saved prompt' : 'Created prompt');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = e is StudioApiException ? e.message : 'Save failed: $e';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colors;
+    final options = <String?>[null, ..._kinds];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 0, 18, 24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(_isEdit ? 'Edit prompt' : 'New prompt', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _name,
+            autofocus: !_isEdit,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: const InputDecoration(labelText: 'Name'),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _text,
+            maxLines: 6,
+            minLines: 3,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: const InputDecoration(labelText: 'Prompt', alignLabelWithHint: true),
+          ),
+          const SizedBox(height: 12),
+          Text('Kind', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: scheme.onSurface.withValues(alpha: 0.6))),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              for (final k in options)
+                ChoiceChip(
+                  label: Text(k ?? 'None'),
+                  selected: _kind == k,
+                  onSelected: _busy ? null : (_) => setState(() => _kind = k),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _itemId,
+            decoration: const InputDecoration(labelText: 'Item ID (optional)', hintText: 'Library item this prompt belongs to'),
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 10),
+            Text(_error!, style: const TextStyle(fontSize: 12.5, color: StudioColors.danger)),
+          ],
+          const SizedBox(height: 14),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              onPressed: _busy ? null : _save,
+              child: _busy
+                  ? const SizedBox(height: 18, width: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : Text(_isEdit ? 'Save changes' : 'Create prompt'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AddMcpServerSheet extends StatefulWidget {
+  final Future<void> Function(String name) onCreated;
+
+  const _AddMcpServerSheet({required this.onCreated});
+
+  @override
+  State<_AddMcpServerSheet> createState() => _AddMcpServerSheetState();
+}
+
+class _AddMcpServerSheetState extends State<_AddMcpServerSheet> {
+  final _name = TextEditingController();
+  final _url = TextEditingController();
+  final _headers = TextEditingController();
+  bool _useOauth = false;
+  bool _busy = false;
+  bool _testing = false;
+  String? _error;
+  String? _testResult;
+  bool _testOk = false;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _url.dispose();
+    _headers.dispose();
+    super.dispose();
+  }
+
+  Map<String, String> _parseHeaders(String raw) {
+    final out = <String, String>{};
+    for (final line in raw.split('\n')) {
+      final i = line.indexOf(':');
+      if (i <= 0) continue;
+      final k = line.substring(0, i).trim();
+      final v = line.substring(i + 1).trim();
+      if (k.isNotEmpty) out[k] = v;
+    }
+    return out;
+  }
+
+  Future<void> _test() async {
+    final url = _url.text.trim();
+    if (url.isEmpty) {
+      setState(() => _error = 'Server URL is required.');
+      return;
+    }
+    if (_testing || _busy) return;
+    final api = context.read<AppState>().api;
+    if (api == null) return;
+    setState(() {
+      _testing = true;
+      _testResult = null;
+      _error = null;
+    });
+    try {
+      final result = await api.testMcpServer(url);
+      if (!mounted) return;
+      final ok = _bool(result, 'ok');
+      final count = _num(result, 'tool_count');
+      final msg = ok
+          ? 'Connection OK · ${count ?? 0} tools'
+          : (_str(result, 'error').isNotEmpty
+              ? _str(result, 'error')
+              : _str(result, 'reason').isNotEmpty
+                  ? _str(result, 'reason')
+                  : 'Connection test failed');
+      setState(() {
+        _testOk = ok;
+        _testResult = msg;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _testOk = false;
+        _testResult = e is StudioApiException ? e.message : 'Connection test failed: $e';
+      });
+    } finally {
+      if (mounted) setState(() => _testing = false);
+    }
+  }
+
+  Future<void> _save() async {
+    if (_busy || _testing) return;
+    final name = _name.text.trim();
+    final url = _url.text.trim();
+    if (name.isEmpty || url.isEmpty) {
+      setState(() => _error = 'Name and URL are required.');
+      return;
+    }
+    final api = context.read<AppState>().api;
+    if (api == null) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await api.createMcpServer(
+        displayName: name,
+        url: url,
+        headers: _parseHeaders(_headers.text),
+        useOauth: _useOauth,
+      );
+      if (!mounted) return;
+      final cb = widget.onCreated;
+      Navigator.of(context).pop();
+      cb(name);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = e is StudioApiException ? e.message : 'Add failed: $e';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colors;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 0, 18, 24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Add MCP server', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 4),
+          Text('Point Studio at a remote MCP endpoint.', style: TextStyle(fontSize: 12.5, color: scheme.onSurface.withValues(alpha: 0.6))),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _name,
+            autofocus: true,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: const InputDecoration(labelText: 'Display name'),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _url,
+            keyboardType: TextInputType.url,
+            autocorrect: false,
+            decoration: const InputDecoration(labelText: 'Server URL', hintText: 'https://example.com/mcp'),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _headers,
+            maxLines: 3,
+            minLines: 2,
+            autocorrect: false,
+            decoration: const InputDecoration(labelText: 'Headers (optional)', hintText: 'Authorization: Bearer …', alignLabelWithHint: true),
+          ),
+          const SizedBox(height: 6),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: _useOauth,
+            onChanged: _busy ? null : (v) => setState(() => _useOauth = v),
+            title: const Text('Use OAuth sign-in', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+            subtitle: Text('Sign in from the server after adding it.', style: TextStyle(fontSize: 11.5, color: scheme.onSurface.withValues(alpha: 0.55))),
+          ),
+          if (_testResult != null) ...[
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                Icon(_testOk ? Icons.check_circle_outline_rounded : Icons.error_outline_rounded, size: 16, color: _testOk ? StudioColors.success : StudioColors.danger),
+                const SizedBox(width: 6),
+                Expanded(child: Text(_testResult!, style: TextStyle(fontSize: 12.5, color: _testOk ? StudioColors.success : StudioColors.danger))),
+              ],
+            ),
+          ],
+          if (_error != null) ...[
+            const SizedBox(height: 8),
+            Text(_error!, style: const TextStyle(fontSize: 12.5, color: StudioColors.danger)),
+          ],
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: (_testing || _busy) ? null : _test,
+                  icon: _testing ? const SizedBox(height: 16, width: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.wifi_tethering_rounded, size: 18),
+                  label: Text(_testing ? 'Testing…' : 'Test connection'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: FilledButton(
+                  onPressed: (_busy || _testing) ? null : _save,
+                  child: _busy
+                      ? const SizedBox(height: 18, width: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Text('Add server'),
+                ),
+              ),
+            ],
+          ),
         ],
       ),
     );

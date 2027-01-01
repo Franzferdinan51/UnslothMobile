@@ -123,6 +123,7 @@ class _ModelPickerSheetState extends State<ModelPickerSheet> {
       Navigator.of(context).pop(ModelChoice.local(m));
       return;
     }
+    _poll?.cancel();
     setState(() {
       _busyId = m.id;
       _loadError = null;
@@ -133,7 +134,10 @@ class _ModelPickerSheetState extends State<ModelPickerSheet> {
       // Poll the load until the model reports loaded on the server.
       _poll?.cancel();
       var attempts = 0;
+      var tickInFlight = false;
+      var popped = false;
       _poll = Timer.periodic(const Duration(seconds: 2), (_) async {
+        if (tickInFlight || popped || !mounted) return;
         if (++attempts > 240) {
           _poll?.cancel();
           if (mounted) {
@@ -144,9 +148,10 @@ class _ModelPickerSheetState extends State<ModelPickerSheet> {
           }
           return;
         }
-        if (!mounted) return;
+        tickInFlight = true;
         try {
           final list = await api.models();
+          if (!mounted || popped) return;
           final fresh = list.where((x) => x.id == m.id).firstOrNull;
           final loaded = fresh?.loaded == true;
           setState(() {
@@ -158,9 +163,15 @@ class _ModelPickerSheetState extends State<ModelPickerSheet> {
             }
           });
           if (loaded) {
-            if (mounted) Navigator.of(context).pop(ModelChoice.local(fresh ?? m));
+            popped = true;
+            _poll?.cancel();
+            if (mounted && Navigator.of(context).canPop()) {
+              Navigator.of(context).pop(ModelChoice.local(fresh ?? m));
+            }
           }
-        } catch (_) {}
+        } catch (_) {} finally {
+          tickInFlight = false;
+        }
       });
     } catch (e) {
       if (!mounted) return;

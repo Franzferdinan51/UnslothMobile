@@ -46,6 +46,43 @@ extension CharactersApi on StudioApi {
   Future<void> duplicateCharacter(String id) async {
     await post('/api/characters/$id/duplicate', const <String, dynamic>{});
   }
+
+  /// GET /api/characters/assistant-templates -> {templates: [...]}
+  Future<List<Map<String, dynamic>>> fetchCharacterTemplates() async {
+    final j = await get('/api/characters/assistant-templates');
+    final out = <Map<String, dynamic>>[];
+    if (j is Map && j['templates'] is List) {
+      for (final e in j['templates'] as List) {
+        if (e is Map) out.add(Map<String, dynamic>.from(e));
+      }
+    }
+    return out;
+  }
+
+  /// POST /api/characters/assistant-templates/{template_id}
+  Future<Map<String, dynamic>> createCharacterFromTemplate(String templateId) async {
+    final j = await post('/api/characters/assistant-templates/${Uri.encodeComponent(templateId)}', const <String, dynamic>{});
+    return j is Map ? Map<String, dynamic>.from(j) : <String, dynamic>{};
+  }
+
+  /// POST /api/characters
+  Future<Map<String, dynamic>> createCharacter({
+    required String name,
+    String? description,
+    String? personality,
+    String? scenario,
+    String? firstMes,
+    String? systemPrompt,
+  }) async {
+    final body = <String, dynamic>{'name': name.trim()};
+    if (description != null && description.trim().isNotEmpty) body['description'] = description.trim();
+    if (personality != null && personality.trim().isNotEmpty) body['personality'] = personality.trim();
+    if (scenario != null && scenario.trim().isNotEmpty) body['scenario'] = scenario.trim();
+    if (firstMes != null && firstMes.trim().isNotEmpty) body['firstMes'] = firstMes.trim();
+    if (systemPrompt != null && systemPrompt.trim().isNotEmpty) body['systemPrompt'] = systemPrompt.trim();
+    final j = await post('/api/characters', body);
+    return j is Map ? Map<String, dynamic>.from(j) : <String, dynamic>{};
+  }
 }
 
 String _str(Map<String, dynamic> m, String key) => (m[key] ?? '').toString();
@@ -191,6 +228,130 @@ class _CharactersPageState extends State<CharactersPage> with AutomaticKeepAlive
     }
   }
 
+  bool _creating = false;
+
+  Future<void> _openTemplates() async {
+    final api = context.read<AppState>().api;
+    if (api == null || _creating) return;
+    List<Map<String, dynamic>> templates;
+    try {
+      templates = await api.fetchCharacterTemplates();
+    } catch (e) {
+      if (!mounted) return;
+      toast(context, e is StudioApiException ? e.message : 'Could not load templates: $e');
+      return;
+    }
+    if (!mounted) return;
+    if (templates.isEmpty) {
+      toast(context, 'No templates on the server');
+      return;
+    }
+    await showStudioSheet<void>(
+      scroll: true,
+      context: context,
+      builder: (sheet) => Padding(
+        padding: const EdgeInsets.fromLTRB(18, 0, 18, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('New from template', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 4),
+            Text(
+              'Pick a starting point — you can edit it after.',
+              style: TextStyle(fontSize: 12.5, color: sheet.colors.onSurface.withValues(alpha: 0.6)),
+            ),
+            const SizedBox(height: 12),
+            for (final t in templates)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: StudioCard(
+                  padding: EdgeInsets.zero,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: () => _createFromTemplate(t),
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(_str(t, 'emoji').isEmpty ? '✨' : _str(t, 'emoji'), style: const TextStyle(fontSize: 22)),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  _str(t, 'name').isEmpty ? _str(t, 'id') : _str(t, 'name'),
+                                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                                ),
+                                if (_str(t, 'category').isNotEmpty) ...[
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    _str(t, 'category'),
+                                    style: TextStyle(fontSize: 11.5, color: sheet.colors.onSurface.withValues(alpha: 0.55)),
+                                  ),
+                                ],
+                                if (_str(t, 'summary').isNotEmpty) ...[
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    _str(t, 'summary'),
+                                    style: TextStyle(fontSize: 12.5, height: 1.35, color: sheet.colors.onSurface.withValues(alpha: 0.75)),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Icon(Icons.add_circle_outline_rounded, size: 20, color: sheet.colors.primary),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _createFromTemplate(Map<String, dynamic> t) async {
+    if (_creating) return;
+    final api = context.read<AppState>().api;
+    final id = _str(t, 'id');
+    if (api == null || id.isEmpty) return;
+    Navigator.of(context).pop();
+    setState(() => _creating = true);
+    try {
+      await api.createCharacterFromTemplate(id);
+      if (!mounted) return;
+      final name = _str(t, 'name');
+      toast(context, 'Created ${name.isEmpty ? 'character' : name}');
+      await _refresh();
+    } catch (e) {
+      if (!mounted) return;
+      toast(context, e is StudioApiException ? e.message : 'Create failed: $e');
+    } finally {
+      if (mounted) setState(() => _creating = false);
+    }
+  }
+
+  Future<void> _openNewCharacter() async {
+    if (_creating) return;
+    await showStudioSheet<void>(
+      scroll: true,
+      context: context,
+      builder: (_) => _NewCharacterSheet(onCreated: _afterCreate),
+    );
+  }
+
+  Future<void> _afterCreate(String name) async {
+    if (!mounted) return;
+    toast(context, 'Created $name');
+    await _refresh();
+  }
+
   void _openPersona(Map<String, dynamic> p) {
     showStudioSheet<void>(
       scroll: true,
@@ -235,6 +396,29 @@ class _CharactersPageState extends State<CharactersPage> with AutomaticKeepAlive
               ],
             ),
           ),
+          if (_tab == 1)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.tonalIcon(
+                      onPressed: _creating ? null : _openNewCharacter,
+                      icon: const Icon(Icons.add_rounded, size: 18),
+                      label: const Text('New character'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _creating ? null : _openTemplates,
+                      icon: const Icon(Icons.auto_awesome_outlined, size: 18),
+                      label: const Text('From template'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           Expanded(child: _buildBody()),
         ],
       ),
@@ -274,8 +458,12 @@ class _CharactersPageState extends State<CharactersPage> with AutomaticKeepAlive
       return EmptyState(
         icon: Icons.people_outline_rounded,
         title: 'No characters yet',
-        message: 'Characters you create on the server will show up here.',
-        action: FilledButton(onPressed: _refresh, child: const Text('Refresh')),
+        message: 'Pick a template or create one from scratch.',
+        action: FilledButton.icon(
+          onPressed: _openTemplates,
+          icon: const Icon(Icons.auto_awesome_outlined, size: 18),
+          label: const Text('From template'),
+        ),
       );
     }
     return RefreshIndicator(
@@ -599,6 +787,95 @@ class _CharacterSheet extends StatelessWidget {
                 ),
               ),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _NewCharacterSheet extends StatefulWidget {
+  final Future<void> Function(String name) onCreated;
+
+  const _NewCharacterSheet({required this.onCreated});
+
+  @override
+  State<_NewCharacterSheet> createState() => _NewCharacterSheetState();
+}
+
+class _NewCharacterSheetState extends State<_NewCharacterSheet> {
+  final _name = TextEditingController();
+  final _description = TextEditingController();
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _description.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final name = _name.text.trim();
+    if (name.isEmpty || _busy) return;
+    final api = context.read<AppState>().api;
+    if (api == null) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await api.createCharacter(name: name, description: _description.text);
+      if (!mounted) return;
+      final cb = widget.onCreated;
+      Navigator.of(context).pop();
+      cb(name);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = e is StudioApiException ? e.message : 'Create failed: $e';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 0, 18, 24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('New character', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _name,
+            autofocus: true,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: const InputDecoration(labelText: 'Name'),
+            onSubmitted: (_) => _save(),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _description,
+            maxLines: 3,
+            decoration: const InputDecoration(labelText: 'Description (optional)', alignLabelWithHint: true),
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 10),
+            Text(_error!, style: const TextStyle(fontSize: 12.5, color: StudioColors.danger)),
+          ],
+          const SizedBox(height: 14),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              onPressed: _busy ? null : _save,
+              child: _busy
+                  ? const SizedBox(height: 18, width: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Text('Create character'),
+            ),
           ),
         ],
       ),

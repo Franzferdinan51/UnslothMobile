@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -8,8 +9,13 @@ import 'package:provider/provider.dart';
 
 import '../core/api_client.dart';
 import '../core/app_state.dart';
+import '../services/create_prompt_store.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
+import 'media_save.dart';
+import 'create_actions.dart';
+import 'create_prompt_sheets.dart';
+import 'create_widgets.dart';
 
 class _ImgTab {
   final String id;
@@ -77,22 +83,66 @@ class _ImagesPageState extends State<ImagesPage> {
   double _steps = 20;
   double _guidance = 4.0;
 
-  static const _presets = <(String, int, int)>[
-    ('512×512', 512, 512),
-    ('768×768', 768, 768),
-    ('1024×1024', 1024, 1024),
-    ('1024×768', 1024, 768),
-    ('768×1024', 768, 1024),
-  ];
+  final _promptStore = CreatePromptStore();
 
   @override
   void initState() {
     super.initState();
     _load();
+    CreateActions.instance.imageHandoff.addListener(_onImageHandoff);
+    CreateActions.instance.promptFill.addListener(_onPromptFill);
+  }
+
+  void _onImageHandoff() {
+    final h = CreateActions.instance.imageHandoff.value;
+    if (h == null || !mounted) return;
+    final validTabs = const {'generate', 'transform', 'edit', 'inpaint', 'extend', 'upscale', 'reference'};
+    final target = validTabs.contains(h.toolId) ? h.toolId : 'edit';
+    final item = h.sourceImage;
+    setState(() {
+      _tab = target;
+      if (item != null) {
+        if (target == 'reference') {
+          if (!_refs.any((r) => r['id'] == item['id'])) {
+            if (_refs.length < 4) _refs.add(item);
+          }
+        } else {
+          _source = item;
+          _strokes.clear();
+        }
+      }
+    });
+    final label = _imgTabs.firstWhere((t) => t.id == target, orElse: () => _imgTabs.first).label;
+    toast(context, 'Image sent to $label');
+  }
+
+  void _onPromptFill() {
+    final h = CreateActions.instance.promptFill.value;
+    if (h == null || h.kind != 'image' || !mounted) return;
+    setState(() {
+      _prompt.text = h.text;
+      _prompt.selection = TextSelection.collapsed(offset: h.text.length);
+    });
+  }
+
+  void _applyPresetParams(Map<String, dynamic> p) {
+    setState(() {
+      if (p['width'] is num) _width = (p['width'] as num).round();
+      if (p['height'] is num) _height = (p['height'] as num).round();
+      if (p['steps'] is num) _steps = (p['steps'] as num).toDouble().clamp(1.0, 50.0);
+      if (p['guidance'] is num) _guidance = (p['guidance'] as num).toDouble().clamp(0.0, 10.0);
+      if (p['negativePrompt'] != null) {
+        final neg = p['negativePrompt'].toString();
+        _negative.text = neg;
+        if (neg.isNotEmpty) _showNegative = true;
+      }
+    });
   }
 
   @override
   void dispose() {
+    CreateActions.instance.imageHandoff.removeListener(_onImageHandoff);
+    CreateActions.instance.promptFill.removeListener(_onPromptFill);
     _prompt.dispose();
     _negative.dispose();
     _seed.dispose();
@@ -245,6 +295,7 @@ class _ImagesPageState extends State<ImagesPage> {
       toast(context, 'Describe what you want first');
       return;
     }
+    unawaited(_promptStore.recordPrompt('image', prompt));
     final tab = _tab;
     if (tab == 'train') return;
     if (tab != 'generate' && tab != 'reference' && _source == null) {
@@ -535,6 +586,20 @@ class _ImagesPageState extends State<ImagesPage> {
             children: [
               Expanded(
                 child: OutlinedButton.icon(
+                  icon: const Icon(Icons.download_rounded, size: 18),
+                  label: const Text('Save'),
+                  onPressed: () => saveMediaBytes(
+                    context,
+                    api,
+                    url: url,
+                    fileName: '${item['id'] ?? 'image'}.png',
+                    mimeType: 'image/png',
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: OutlinedButton.icon(
                   icon: const Icon(Icons.copy_rounded, size: 18),
                   label: const Text('Copy prompt'),
                   onPressed: () {
@@ -591,7 +656,20 @@ class _ImagesPageState extends State<ImagesPage> {
     return [
       const SizedBox(height: 10),
       Text(tab.hint, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: context.colors.onSurface.withValues(alpha: 0.65))),
-      const SizedBox(height: 12),
+      GenerationPresetBar(
+        kind: 'image',
+        buildCurrentParams: () => {
+          'negativePrompt': _negative.text,
+          'width': _width,
+          'height': _height,
+          'steps': _steps.round(),
+          'guidance': double.parse(_guidance.toStringAsFixed(2)),
+          'batchSize': 1,
+          'runs': 1,
+        },
+        onApply: (p, _) => _applyPresetParams(p),
+      ),
+      const SizedBox(height: 6),
       if (needsSource) ...[_sourceCard(api), const SizedBox(height: 10)],
       if (_tab == 'reference') ...[_refsCard(api), const SizedBox(height: 10)],
       if (_tab == 'inpaint' && _source != null) ...[_maskEditor(api), const SizedBox(height: 10)],
@@ -614,11 +692,39 @@ class _ImagesPageState extends State<ImagesPage> {
           border: const OutlineInputBorder(),
         ),
       ),
-      const SizedBox(height: 8),
-      TextButton.icon(
-        icon: Icon(_showNegative ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 18),
-        label: const Text('Negative prompt'),
-        onPressed: () => setState(() => _showNegative = !_showNegative),
+      PromptAssistStrip(
+        controller: _prompt,
+        kind: 'image',
+        onChanged: () => setState(() {}),
+        onIdeaApplied: (idea) {
+          setState(() {
+            _width = idea.width;
+            _height = idea.height;
+            _steps = idea.steps.clamp(1, 50).toDouble();
+            _guidance = idea.guidance.clamp(0, 10);
+          });
+        },
+      ),
+      Row(
+        children: [
+          Expanded(
+            child: Text(
+              'Steps ${_steps.round()} · CFG ${_guidance.toStringAsFixed(1)}',
+              style: TextStyle(fontSize: 11.5, color: context.colors.onSurface.withValues(alpha: 0.55)),
+            ),
+          ),
+          TextButton(
+            style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+            onPressed: () => setState(() => _showMore = !_showMore),
+            child: Text(_showMore ? 'Hide advanced' : 'Advanced'),
+          ),
+          TextButton.icon(
+            style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+            icon: Icon(_showNegative ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 16),
+            label: const Text('Negative'),
+            onPressed: () => setState(() => _showNegative = !_showNegative),
+          ),
+        ],
       ),
       if (_showNegative)
         TextField(
@@ -634,7 +740,10 @@ class _ImagesPageState extends State<ImagesPage> {
       if (isGenerate || _tab == 'reference') ..._sizePresets(),
       _moreSettings(),
       const SizedBox(height: 8),
-      FilledButton.icon(
+      SizedBox(
+        width: double.infinity,
+        child: FilledButton.icon(
+          style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
         icon: Icon(switch (_tab) {
           'inpaint' => Icons.brush_rounded,
           'extend' => Icons.open_in_full_rounded,
@@ -654,6 +763,7 @@ class _ImagesPageState extends State<ImagesPage> {
           _ => 'Generate',
         }),
         onPressed: (_generating || _preparing || !_loaded || _prompt.text.trim().isEmpty) ? null : _generate,
+        ),
       ),
       if (_preparing) ...[
         const SizedBox(height: 12),
@@ -973,22 +1083,19 @@ class _ImagesPageState extends State<ImagesPage> {
   }
 
   List<Widget> _sizePresets() {
+    final base = _width > _height ? _width : _height;
     return [
       const SizedBox(height: 6),
-      Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: _presets.map((p) {
-          final selected = _width == p.$2 && _height == p.$3;
-          return ChoiceChip(
-            label: Text(p.$1),
-            selected: selected,
-            onSelected: (_) => setState(() {
-              _width = p.$2;
-              _height = p.$3;
-            }),
-          );
-        }).toList(),
+      Text('Aspect & size', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: context.colors.onSurface.withValues(alpha: 0.75))),
+      const SizedBox(height: 8),
+      VisualAspectSelector(
+        choices: imageAspectChoicesForBase(base),
+        width: _width,
+        height: _height,
+        onSelected: (wh) => setState(() {
+          _width = wh.$1;
+          _height = wh.$2;
+        }),
       ),
     ];
   }
@@ -998,11 +1105,6 @@ class _ImagesPageState extends State<ImagesPage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const SizedBox(height: 4),
-        TextButton.icon(
-          icon: Icon(_showMore ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 18),
-          label: const Text('More settings'),
-          onPressed: () => setState(() => _showMore = !_showMore),
-        ),
         if (_showMore) ...[
           Row(
             children: [
@@ -1038,13 +1140,30 @@ class _ImagesPageState extends State<ImagesPage> {
               SizedBox(width: 36, child: Text(_guidance.toStringAsFixed(1), textAlign: TextAlign.end)),
             ],
           ),
-          TextField(
-            controller: _seed,
-            keyboardType: TextInputType.number,
-            decoration: const InputDecoration(
-              hintText: 'Seed (blank = random)',
-              border: OutlineInputBorder(),
-            ),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _seed,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    hintText: 'Seed (blank = random)',
+                    isDense: true,
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Random seed',
+                icon: const Icon(Icons.casino_outlined, size: 21),
+                onPressed: () => setState(() => _seed.text = (math.Random().nextInt(999999) + 1).toString()),
+              ),
+              IconButton(
+                tooltip: 'Clear seed',
+                icon: const Icon(Icons.clear_rounded, size: 19),
+                onPressed: () => setState(() => _seed.clear()),
+              ),
+            ],
           ),
           const SizedBox(height: 8),
         ],
@@ -1078,65 +1197,24 @@ class _ImagesPageState extends State<ImagesPage> {
     return ListView(
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
       children: [
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: [
-              for (final t in _imgTabs)
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: ChoiceChip(
-                    avatar: Icon(t.icon, size: 16),
-                    label: Text(t.label),
-                    selected: _tab == t.id,
-                    showCheckmark: false,
-                    onSelected: (_) => setState(() => _tab = t.id),
-                  ),
-                ),
-            ],
-          ),
+        const SizedBox(height: 4),
+        buildToolChipWrap<_ImgTab>(
+          items: _imgTabs,
+          selectedId: _tab,
+          idOf: (t) => t.id,
+          labelOf: (t) => t.label,
+          iconOf: (t) => t.icon,
+          onSelected: (id) => setState(() => _tab = id),
         ),
-        SectionHeader(
-          'Image model',
-          action: IconButton(
-            icon: const Icon(Icons.refresh_rounded),
-            tooltip: 'Refresh',
-            onPressed: _load,
-          ),
-        ),
-        StudioCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  StatusPill(
-                    label: _loaded ? 'Loaded' : 'Not loaded',
-                    color: _loaded ? StudioColors.success : StudioColors.warning,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      _loaded
-                          ? (repo.isNotEmpty ? repo : (family.isNotEmpty ? family : 'Image model loaded'))
-                          : 'Load an image model in Unsloth Studio on your Mac (Images tab), then tap refresh.',
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 13, height: 1.35),
-                    ),
-                  ),
-                ],
-              ),
-              if (families.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: families.take(6).map((f) => Chip(label: Text(f, maxLines: 1, overflow: TextOverflow.ellipsis))).toList(),
-                ),
-              ],
-            ],
-          ),
+        CompactModelStatusBar(
+          title: 'Image model',
+          icon: Icons.image_outlined,
+          loaded: _loaded,
+          repo: repo,
+          family: family,
+          families: families,
+          onRefresh: _load,
+          loadEndpoint: '/api/inference/images/load',
         ),
         if (_error != null) ...[
           const SizedBox(height: 12),
@@ -1166,7 +1244,9 @@ class _ImagesPageState extends State<ImagesPage> {
         if (_latest != null && (_latest!['url'] ?? '').toString().isNotEmpty) ...[
           const SizedBox(height: 16),
           SectionHeader('Latest result'),
-          ClipRRect(
+          GestureDetector(
+            onTap: () => _openPreview(_latest!),
+            child: ClipRRect(
             borderRadius: BorderRadius.circular(16),
             child: AspectRatio(
               aspectRatio: () {
@@ -1185,6 +1265,7 @@ class _ImagesPageState extends State<ImagesPage> {
                 errorBuilder: (c, e, s) => const Center(child: Icon(Icons.broken_image_outlined, size: 40)),
               ),
             ),
+          ),
           ),
         ],
         SectionHeader('Gallery', trailing: '(${_gallery.length})'),
@@ -1233,12 +1314,42 @@ class _ImagesPageState extends State<ImagesPage> {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    (item['prompt'] ?? '').toString(),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 12),
+                  const SizedBox(height: 2),
+                  SizedBox(
+                    height: 24,
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            (item['prompt'] ?? '').toString(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
+                        ),
+                        InkWell(
+                          onTap: () => CreateActions.instance.sendImageToTool(item, 'edit'),
+                          child: Tooltip(
+                            message: 'Send to Edit',
+                            child: Padding(
+                              padding: const EdgeInsets.all(4),
+                              child: Icon(Icons.edit_outlined, size: 15, color: context.colors.primary),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        InkWell(
+                          onTap: () => CreateActions.instance.sendImageToVideo(item, videoTab: 'animate'),
+                          child: Tooltip(
+                            message: 'Animate this image',
+                            child: Padding(
+                              padding: const EdgeInsets.all(4),
+                              child: Icon(Icons.movie_creation_outlined, size: 16, color: context.colors.primary),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               );

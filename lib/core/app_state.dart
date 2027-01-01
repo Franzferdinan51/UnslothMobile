@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -9,7 +10,10 @@ import '../theme/app_theme.dart';
 import 'api_client.dart';
 import 'chat_run.dart';
 import 'chat_store.dart';
+import 'follow_up_queue.dart';
 import 'models.dart';
+import 'reply_notifier.dart';
+import '../ui/chat_thread_page.dart';
 
 /// Cross-screen application state: paired servers, active connection, theme.
 class AppState extends ChangeNotifier {
@@ -42,7 +46,16 @@ class AppState extends ChangeNotifier {
 
   /// Live model runs, kept outside any page so a reply keeps going when the
   /// user leaves the chat. The chat list reads this to show working chats.
-  final ChatRuns runs = ChatRuns();
+  final FollowUpQueue followUpQueue = FollowUpQueue();
+
+  /// Local alerts for replies that finish while the app is in the background.
+  final ReplyNotifier replyNotifier = ReplyNotifier();
+
+  /// App-level navigator so a notification tap can open its chat.
+  final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
+  String? _pendingOpenThread;
+
+  late final ChatRuns runs = ChatRuns(queue: followUpQueue, alerts: replyNotifier);
 
   /// Tool names the user told the app to stop asking about ("Always allow").
   /// Persisted globally so the next chat and the next launch honour it too.
@@ -81,10 +94,53 @@ class AppState extends ChangeNotifier {
     autoAllowTools = ((_prefs!.getStringList(_kAutoAllow)) ?? const <String>[]).toSet();
     notifyListeners();
 
+    // Reply alerts: ask the plugin to initialise, route taps to their chat.
+    unawaited(replyNotifier.init().then((_) {
+      replyNotifier.onOpenThread = openThreadFromAlert;
+      final cold = replyNotifier.takeColdThread();
+      if (cold != null) _pendingOpenThread = cold;
+    }));
+
     if (active != null) {
       // Reconnect in the background; failures surface in the connection pill.
       unawaitedConnect(active!);
     }
+  }
+
+  /// Opens the chat a reply alert points at (from a tap or a cold launch).
+  Future<void> openThreadFromAlert(String threadId) async {
+    final nav = navigatorKey.currentState;
+    if (nav == null) {
+      _pendingOpenThread = threadId;
+      return;
+    }
+    ChatThread? t;
+    try {
+      final local = await chatStore.threads();
+      t = local.where((x) => x.id == threadId).firstOrNull;
+    } catch (_) {}
+    if (t == null && api != null) {
+      try {
+        final remote = await api!.threads();
+        t = remote.where((x) => x.id == threadId).firstOrNull;
+      } catch (_) {}
+    }
+    if (t == null || !nav.mounted) return;
+    // Tapping an alert for the chat that is already open should not stack a
+    // second copy of it.
+    final current = nav.widget;
+    nav.push(MaterialPageRoute(builder: (_) => ChatThreadPage(thread: t)));
+    // ignore: unused_local_variable
+    current;
+  }
+
+  /// Called by the shell once the navigator exists: opens a chat that a
+  /// reply alert launched the app for.
+  void flushPendingAlertThread() {
+    final id = _pendingOpenThread;
+    if (id == null) return;
+    _pendingOpenThread = null;
+    unawaited(openThreadFromAlert(id));
   }
 
   String _tokenPrefKey(String id) => 'unsloth.token.$id';

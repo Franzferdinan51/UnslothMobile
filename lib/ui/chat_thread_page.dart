@@ -10,12 +10,16 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/api_client.dart';
 import '../core/chat_options.dart';
+import '../core/chat_attachments.dart';
 import '../core/app_state.dart';
 import '../core/chat_run.dart';
 import '../core/chat_store.dart';
+import '../core/follow_up_queue.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
+import '../widgets/chat_attachments_ui.dart';
+import '../widgets/follow_up_queue_bar.dart';
 import '../widgets/genui.dart';
 import 'glass.dart';
 import '../widgets/model_picker.dart';
@@ -44,9 +48,12 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
   ExternalModel? _external;
   bool _loading = true;
   bool _sending = false;
+  bool _picking = false;
+  final List<PendingAttachment> _pending = [];
   String? _error;
   bool _pausedNote = false;
   Timer? _draftTimer;
+  bool _showJump = false;
 
   /// The live run for this chat (owned by AppState.runs), if any. The run owns
   /// the stream, the messages and the wake lock, so leaving the page no longer
@@ -66,8 +73,39 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
     super.initState();
     _thread = widget.thread;
     _input.addListener(_onDraftChanged);
+    _scroll.addListener(_onScroll);
     _restoreDraft();
+    _restoreOpts();
     _load();
+  }
+
+  // ---- Chat options (tools, MCP, sampling) persist per chat ----------------
+
+  String get _optsKey => 'unsloth.opts.${_thread?.id ?? 'new'}';
+
+  Future<void> _restoreOpts() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_optsKey) ??
+          (_thread == null ? prefs.getString('unsloth.opts.last') : null);
+      if (raw == null || raw.isEmpty) return;
+      final j = jsonDecode(raw);
+      if (j is! Map) return;
+      final o = ChatOptions.fromJson(Map<String, dynamic>.from(j));
+      if (!mounted) return;
+      setState(() => _opts = o);
+    } catch (_) {}
+  }
+
+  Future<void> _saveOpts(ChatOptions o) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final j = jsonEncode(o.toJson());
+      await prefs.setString(_optsKey, j);
+      // New chats start from the last saved setup so an enabled MCP server or
+      // tool does not have to be switched on again for every conversation.
+      if (_thread == null) await prefs.setString('unsloth.opts.last', j);
+    } catch (_) {}
   }
 
   // ---- Drafts (per chat, survives the app being killed) --------------------
@@ -113,6 +151,7 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
     _run?.removeListener(_onRunChanged);
     _draftTimer?.cancel();
     _input.removeListener(_onDraftChanged);
+    _scroll.removeListener(_onScroll);
     unawaited(_persistLocal()); // leaving mid-reply must not lose the chat
     _input.dispose();
     _scroll.dispose();
@@ -131,6 +170,15 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
   void _onRunChanged() {
     final r = _run;
     if (r == null || !mounted) return;
+    if (!r.alive && _thread != null) {
+      // A queued follow-up was auto-sent when this run finished: follow the
+      // new run instead of detaching.
+      final next = context.read<AppState>().runs.runFor(_thread!.id);
+      if (next != null && !identical(next, r)) {
+        _attachRun(next);
+        return;
+      }
+    }
     setState(() {
       _messages = r.messages;
       _sending = r.sending;
@@ -147,6 +195,8 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
   Future<void> _load() async {
     final app = context.read<AppState>();
     _store = app.chatStore;
+    unawaited(app.followUpQueue.loadMode());
+    if (_thread != null) unawaited(app.followUpQueue.load(_thread!.id));
     // Archived messages are readable even with no server connection.
     final localMsgs = _thread == null ? <ChatMessage>[] : await _store!.messages(_thread!.id);
     if (!mounted) return;
@@ -238,6 +288,14 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
     }
   }
 
+  /// Shows the "jump to latest" button once the user has scrolled up a bit.
+  void _onScroll() {
+    if (!_scroll.hasClients) return;
+    final pos = _scroll.position;
+    final away = pos.maxScrollExtent - pos.pixels > 240;
+    if (away != _showJump && mounted) setState(() => _showJump = away);
+  }
+
   void _jumpToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_scroll.hasClients) return;
@@ -282,7 +340,10 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
     final api = context.read<AppState>().api;
     if (api == null) return;
     final res = await showChatToolsSheet(context, initial: _opts, api: api);
-    if (res != null && mounted) setState(() => _opts = res);
+    if (res != null && mounted) {
+      setState(() => _opts = res);
+      unawaited(_saveOpts(res));
+    }
   }
 
   Future<void> _copyChatMarkdown() async {
@@ -325,28 +386,255 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
     return run;
   }
 
+  // ---- Attachments (photos, video, audio, documents) ------------------------
+
+  Future<void> _openAttachSheet() async {
+    if (_sending) return;
+    final kind = await showModalBottomSheet<AttachmentKind>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) {
+        final scheme = ctx.colors;
+        Widget tile(AttachmentKind k, String title, String sub, IconData icon) => ListTile(
+              leading: Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(color: scheme.primary.withValues(alpha: 0.14), borderRadius: BorderRadius.circular(11)),
+                child: Icon(icon, size: 20, color: scheme.primary),
+              ),
+              title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+              subtitle: Text(sub, style: TextStyle(fontSize: 12, color: scheme.onSurface.withValues(alpha: 0.6))),
+              onTap: () => Navigator.pop(ctx, k),
+            );
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Padding(
+                padding: EdgeInsets.fromLTRB(20, 0, 20, 4),
+                child: Align(alignment: Alignment.centerLeft, child: Text('Add to chat', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700))),
+              ),
+              tile(AttachmentKind.image, 'Photos', 'Images from your gallery', Icons.photo_outlined),
+              tile(AttachmentKind.video, 'Videos', 'Clips from your gallery', Icons.video_library_outlined),
+              tile(AttachmentKind.audio, 'Audio', 'Voice notes, recordings, music', Icons.graphic_eq_rounded),
+              tile(AttachmentKind.document, 'Files', 'PDFs, documents, text and code', Icons.attach_file_rounded),
+              const SizedBox(height: 6),
+            ],
+          ),
+        );
+      },
+    );
+    if (kind == null || !mounted) return;
+    await _pickAttachments(kind);
+  }
+
+  Future<void> _pickAttachments(AttachmentKind source) async {
+    if (_picking || _sending) return;
+    final room = kMaxChatAttachments - _pending.length;
+    if (room <= 0) {
+      toast(context, 'Up to $kMaxChatAttachments attachments per message.');
+      return;
+    }
+    final existing = _pending.fold<int>(0, (a, b) => a + b.size);
+    setState(() => _picking = true);
+    final res = await pickChatAttachments(source, room: room, existingBytes: existing);
+    if (!mounted) return;
+    setState(() {
+      _picking = false;
+      _pending.addAll(res.added);
+    });
+    if (res.skipped.isNotEmpty) toast(context, res.skipped.first);
+  }
+
+  void _removePending(String id) {
+    setState(() => _pending.removeWhere((a) => a.id == id));
+  }
+
+  String get _queueKey => _thread?.id ?? 'new';
+
   Future<void> _send() async {
     final text = _input.text.trim();
-    if (text.isEmpty || _sending) return;
+    final pending = List<PendingAttachment>.of(_pending);
+    if (text.isEmpty && pending.isEmpty) return;
+    final app = context.read<AppState>();
+    final q = app.followUpQueue;
+    final live = _sending || (_run?.alive ?? false);
+    if (live) {
+      // A reply is streaming: Queue or Steer the draft instead of dropping it.
+      await _followUp(steer: q.mode == FollowUpMode.steer);
+      return;
+    }
     if (!_hasModel) {
       toast(context, 'Pick a model first — tap the model chip');
       await _pickModel();
       return;
     }
+    // Messages already waiting go first, in order: park this draft at the back
+    // and start the head of the queue instead of jumping ahead of it.
+    if (q.hasItems(_queueKey)) {
+      await _enqueueDraft();
+      await _runQueueNext();
+      return;
+    }
+    final api = app.api!;
+    // Best-effort upload of the original files so Studio's web UI and the
+    // python tool can reach them; the inline parts carry the content anyway.
+    final records = <Map<String, dynamic>>[for (final a in pending) a.toAttachmentRecord()];
+    if (pending.isNotEmpty) {
+      await Future.wait([
+        for (var i = 0; i < pending.length; i++)
+          api
+              .uploadAttachmentOriginal(name: pending[i].name, bytes: pending[i].bytes, mime: pending[i].mime)
+              .then((res) {
+            final sha = (res['sha256'] ?? '').toString();
+            if (sha.isNotEmpty) {
+              records[i]['original'] = {
+                'sha256': sha,
+                if (res['sizeBytes'] != null) 'sizeBytes': res['sizeBytes'],
+              };
+            }
+          }).catchError((_) {}),
+      ]);
+    }
+    if (!mounted) return;
+    final parts = <ChatPart>[
+      if (text.isNotEmpty) ChatPart('text', text),
+      for (final a in pending) a.toPart(),
+    ];
+    _input.clear();
+    setState(() => _pending.clear());
+    _startTurn(parts, records);
+  }
+
+  /// Appends a user turn + assistant placeholder to the thread and starts the
+  /// run for it. Shared by Send, queue advance and Steer.
+  void _startTurn(List<ChatPart> parts, List<Map<String, dynamic>> attachments) {
     final app = context.read<AppState>();
     final api = app.api!;
     setState(() {
       _sending = true;
       _error = null;
       _pausedNote = false;
-      _messages.add(ChatMessage(id: 'u${_id()}', role: 'user', parts: [ChatPart('text', text)]));
+      _messages.add(ChatMessage(id: 'u${_id()}', role: 'user', parts: parts, attachments: attachments));
       _messages.add(ChatMessage(id: 'a${_id()}', role: 'assistant', parts: [], streaming: true));
     });
-    _input.clear();
     _jumpToBottom();
     unawaited(_persistLocal()); // the prompt is on disk before the model runs
     _startRun(app, api, _messages.last);
   }
+
+  /// Turns the composer's current draft into a ready-to-send follow-up.
+  Future<QueuedFollowUp?> _enqueueDraft() async {
+    final text = _input.text.trim();
+    final pending = List<PendingAttachment>.of(_pending);
+    if (text.isEmpty && pending.isEmpty) return null;
+    final item = QueuedFollowUp(
+      id: 'q${_id()}',
+      text: text,
+      parts: <ChatPart>[
+        if (text.isNotEmpty) ChatPart('text', text),
+        for (final a in pending) a.toPart(),
+      ],
+      attachments: [for (final a in pending) a.toAttachmentRecord()],
+      createdAt: DateTime.now().millisecondsSinceEpoch,
+    );
+    _input.clear();
+    setState(() => _pending.clear());
+    await context.read<AppState>().followUpQueue.add(_queueKey, item);
+    return item;
+  }
+
+  /// Sends the composer's draft while a reply is streaming — queued behind it
+  /// or steered into it (stop the reply, send this now).
+  Future<void> _followUp({required bool steer}) async {
+    if (_input.text.trim().isEmpty && _pending.isEmpty) return;
+    if (!_hasModel) {
+      toast(context, 'Pick a model first — tap the model chip');
+      await _pickModel();
+      return;
+    }
+    final item = await _enqueueDraft();
+    if (item == null || !mounted) return;
+    if (!steer) {
+      toast(context, 'Queued — sends when this reply finishes');
+      return;
+    }
+    await context.read<AppState>().followUpQueue.remove(_queueKey, item.id);
+    if (mounted) await _steerWith(item);
+  }
+
+  /// Stops the live reply (its partial text stays in the thread) and sends
+  /// [item] right away.
+  Future<void> _steerWith(QueuedFollowUp item) async {
+    if (!_hasModel) {
+      toast(context, 'Pick a model first — tap the model chip');
+      await _pickModel();
+      return;
+    }
+    final app = context.read<AppState>();
+    final t = _thread;
+    final r = _run ?? (t == null ? null : app.runs.runFor(t.id));
+    if (r != null && r.alive) {
+      r.stop();
+      final deadline = DateTime.now().add(const Duration(seconds: 8));
+      while (r.alive && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+      }
+    }
+    if (!mounted) return;
+    _run?.removeListener(_onRunChanged);
+    _run = null;
+    setState(() {
+      _sending = false;
+      _error = null;
+      _pausedNote = false;
+    });
+    _startTurn(
+      item.parts.isNotEmpty ? item.parts : [ChatPart('text', item.text)],
+      item.attachments,
+    );
+  }
+
+  Future<void> _steerQueued(QueuedFollowUp item) async {
+    final q = context.read<AppState>().followUpQueue;
+    await q.remove(_queueKey, item.id);
+    if (mounted) await _steerWith(item);
+  }
+
+  Future<void> _runQueueNext() async {
+    if (_sending || (_run?.alive ?? false)) return;
+    if (!_hasModel) {
+      toast(context, 'Pick a model first — tap the model chip');
+      await _pickModel();
+      return;
+    }
+    final next = context.read<AppState>().followUpQueue.takeFirst(_queueKey);
+    if (next == null) return;
+    _startTurn(
+      next.parts.isNotEmpty ? next.parts : [ChatPart('text', next.text)],
+      next.attachments,
+    );
+  }
+
+  Future<void> _editQueued(QueuedFollowUp item) async {
+    final q = context.read<AppState>().followUpQueue;
+    await q.remove(_queueKey, item.id);
+    if (!mounted) return;
+    _input.text = item.text;
+    _input.selection = TextSelection.collapsed(offset: item.text.length);
+    setState(() {});
+  }
+
+  Future<void> _removeQueued(QueuedFollowUp item) =>
+      context.read<AppState>().followUpQueue.remove(_queueKey, item.id);
+
+  Future<void> _moveQueued(QueuedFollowUp item, int delta) =>
+      context.read<AppState>().followUpQueue.move(_queueKey, item.id, delta);
+
+  Future<void> _clearQueue() => context.read<AppState>().followUpQueue.clear(_queueKey);
+
+  Future<void> _toggleFollowUpMode() =>
+      context.read<AppState>().followUpQueue.toggleMode();
 
   /// Re-run the last assistant turn (drops the previous answer first).
   Future<void> _regenerate() async {
@@ -354,15 +642,17 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
     if (_messages.length < 2 || _messages.last.role != 'assistant') return;
     final app = context.read<AppState>();
     final api = app.api!;
+    final replaced = <String>[];
     setState(() {
       while (_messages.isNotEmpty && _messages.last.role == 'assistant') {
-        _messages.removeLast();
+        replaced.add(_messages.removeLast().id);
       }
       _sending = true;
       _error = null;
       _messages.add(ChatMessage(id: 'a${_id()}', role: 'assistant', parts: [], streaming: true));
     });
     _jumpToBottom();
+    unawaited(_syncDeleted(replaced));
     _startRun(app, api, _messages.last);
   }
 
@@ -391,6 +681,164 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
     });
     _jumpToBottom();
     _startRun(app, api, _messages.last);
+  }
+
+  /// Bottom sheet of actions for one message: copy, edit & resend, regenerate,
+  /// delete. Editing and deleting also remove the server copy on the next sync.
+  Future<void> _openMessageActions(int index) async {
+    if (index < 0 || index >= _messages.length) return;
+    final m = _messages[index];
+    final busy = _sending || (_run?.alive ?? false);
+    final isUser = m.isUser;
+    final scheme = context.colors;
+    final t = m.createdAt;
+    final hh = t.hour.toString().padLeft(2, '0');
+    final mm = t.minute.toString().padLeft(2, '0');
+    final canRegen = !isUser && !busy && index == _messages.length - 1;
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: scheme.surfaceContainerHigh,
+      showDragHandle: true,
+      builder: (ctx) => SingleChildScrollView(
+        child: SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
+              child: Row(
+                children: [
+                  Icon(isUser ? Icons.person_rounded : Icons.auto_awesome_rounded,
+                      size: 16, color: scheme.primary),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '${isUser ? 'Your message' : 'Reply'} · $hh:$mm',
+                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  Text('${m.text.length} chars',
+                      style: TextStyle(fontSize: 11.5, color: scheme.onSurface.withValues(alpha: 0.5))),
+                ],
+              ),
+            ),
+            ListTile(
+              dense: true,
+              enabled: m.text.trim().isNotEmpty,
+              leading: const Icon(Icons.copy_rounded, size: 20),
+              title: const Text('Copy text'),
+              onTap: () => Navigator.pop(ctx, 'copy'),
+            ),
+            if (isUser)
+              ListTile(
+                dense: true,
+                enabled: !busy,
+                leading: const Icon(Icons.edit_outlined, size: 20),
+                title: const Text('Edit & resend'),
+                subtitle: const Text('Removes this message and everything after it, then puts the text in the composer'),
+                onTap: () => Navigator.pop(ctx, 'edit'),
+              ),
+            if (!isUser)
+              ListTile(
+                dense: true,
+                enabled: canRegen,
+                leading: const Icon(Icons.refresh_rounded, size: 20),
+                title: const Text('Regenerate reply'),
+                subtitle: canRegen ? null : const Text('Only the latest reply can be regenerated'),
+                onTap: () => Navigator.pop(ctx, 'regen'),
+              ),
+            ListTile(
+              dense: true,
+              enabled: !busy,
+              leading: Icon(Icons.delete_outline_rounded, size: 20, color: StudioColors.danger),
+              title: Text(
+                isUser ? 'Delete message + its reply' : 'Delete reply',
+                style: const TextStyle(color: StudioColors.danger),
+              ),
+              onTap: () => Navigator.pop(ctx, 'delete'),
+            ),
+            const SizedBox(height: 6),
+          ],
+        ),
+        ),
+      ),
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case 'copy':
+        await copyToClipboard(context, m.text);
+      case 'edit':
+        await _editUserMessage(index);
+      case 'regen':
+        await _regenerate();
+      case 'delete':
+        await _deleteMessage(index);
+    }
+  }
+
+  /// Rewinds the chat to just before [index] and puts the user's text back in
+  /// the composer so it can be changed and sent again.
+  Future<void> _editUserMessage(int index) async {
+    if (_sending || (_run?.alive ?? false)) return;
+    if (index < 0 || index >= _messages.length) return;
+    final m = _messages[index];
+    if (!m.isUser) return;
+    final removed = [for (final x in _messages.sublist(index)) x.id];
+    final text = m.text;
+    setState(() {
+      _messages.removeRange(index, _messages.length);
+    });
+    _input.text = text;
+    _input.selection = TextSelection.collapsed(offset: text.length);
+    await _persistLocal();
+    await _syncDeleted(removed);
+    if (mounted) toast(context, 'Edit the message, then send to resend');
+  }
+
+  /// Deletes one message (a user message takes its reply with it).
+  Future<void> _deleteMessage(int index) async {
+    if (_sending || (_run?.alive ?? false)) return;
+    if (index < 0 || index >= _messages.length) return;
+    final m = _messages[index];
+    final withReply = m.isUser && index + 1 < _messages.length && _messages[index + 1].isAssistant;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(withReply ? 'Delete message and its reply?' : 'Delete reply?'),
+        content: const Text('This removes it from this chat on every device that syncs it.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: StudioColors.danger),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final removed = <String>[m.id, if (withReply) _messages[index + 1].id];
+    setState(() {
+      _messages.removeRange(index, index + removed.length);
+    });
+    await _persistLocal();
+    await _syncDeleted(removed);
+    if (mounted) toast(context, 'Deleted');
+  }
+
+  /// Mirrors deletions to Studio; the local archive is already updated.
+  ///
+  /// Studio only prunes rows on a sync that names them (`pruneMissing`), so a
+  /// plain sync would leave deleted messages to reappear on the next load.
+  Future<void> _syncDeleted(List<String> ids) async {
+    final t = _thread;
+    final api = context.read<AppState>().api;
+    if (t == null || api == null || ids.isEmpty) return;
+    try {
+      await api.syncMessages(t.id, _messages, deletedIds: ids, pruneMissing: true);
+    } catch (_) {
+      // Offline: the local archive is the source of truth until the next sync.
+    }
   }
 
   /// Answers Studio's Allow/Deny prompt for a paused tool call.
@@ -431,6 +879,7 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
     if (t != null) return t;
     final first = _messages.firstWhere((m) => m.isUser, orElse: () => _messages.first);
     var title = first.text.replaceAll('\n', ' ').trim();
+    if (title.isEmpty) title = chatMediaSummary(first.mediaParts);
     if (title.length > 46) title = '${title.substring(0, 44)}…';
     if (title.isEmpty) title = 'New Chat';
     t = ChatThread(
@@ -441,6 +890,7 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
       updatedAt: DateTime.now().millisecondsSinceEpoch,
     );
     _thread = t;
+    unawaited(_saveOpts(_opts));
     return t;
   }
 
@@ -578,29 +1028,60 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
                         modelName: _hasModel ? _modelLabel : null,
                         providerName: _external?.providerName,
                       )
-                    : ListView.builder(
-                        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, controller: _scroll,
-                        padding: const EdgeInsets.fromLTRB(14, 12, 14, 16),
-                        itemCount: _messages.length,
-                        // Each bubble is its own layer: a streaming reply
-                        // repaints only that bubble, not the whole list.
-                        itemBuilder: (ctx, i) => RepaintBoundary(
-                          child: _MessageBubble(
-                          message: _messages[i],
-                          showThinking: _opts.thinking,
-                          suppressWait: _hasAwaitingTool,
-                          onDecide: _decideTool,
-                          onAlways: (row) => _decideTool(row, true, always: true),
-                          onPrompt: (p) {
-                            _input.text = p;
-                            _input.selection = TextSelection.collapsed(offset: p.length);
-                            setState(() {});
-                          },
-                          onRegenerate: (!_sending && i == _messages.length - 1 && !_messages[i].isUser)
-                              ? _regenerate
-                              : null,
+                    : Stack(
+                        children: [
+                          ListView.builder(
+                            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, controller: _scroll,
+                            padding: const EdgeInsets.fromLTRB(14, 12, 14, 16),
+                            itemCount: _messages.length,
+                            // Each bubble is its own layer: a streaming reply
+                            // repaints only that bubble, not the whole list.
+                            itemBuilder: (ctx, i) => RepaintBoundary(
+                              child: _MessageBubble(
+                              message: _messages[i],
+                              showThinking: _opts.thinking,
+                              suppressWait: _hasAwaitingTool,
+                              onDecide: _decideTool,
+                              onAlways: (row) => _decideTool(row, true, always: true),
+                              onPrompt: (p) {
+                                _input.text = p;
+                                _input.selection = TextSelection.collapsed(offset: p.length);
+                                setState(() {});
+                              },
+                              onMore: () => _openMessageActions(i),
+                              onRegenerate: (!_sending && i == _messages.length - 1 && !_messages[i].isUser)
+                                  ? _regenerate
+                                  : null,
+                              ),
+                            ),
                           ),
-                        ),
+                          Positioned(
+                            right: 14,
+                            bottom: 14,
+                            child: AnimatedScale(
+                              scale: _showJump ? 1 : 0,
+                              duration: const Duration(milliseconds: 150),
+                              curve: Curves.easeOut,
+                              child: IgnorePointer(
+                                ignoring: !_showJump,
+                                child: Material(
+                                  color: scheme.surfaceContainerHigh,
+                                  elevation: 4,
+                                  shape: const CircleBorder(),
+                                  child: InkWell(
+                                    customBorder: const CircleBorder(),
+                                    onTap: _jumpToBottom,
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(9),
+                                      child: Icon(Icons.arrow_downward_rounded,
+                                          size: 19, color: scheme.primary),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
           ),
           if (_opts.activeChips.isNotEmpty)
@@ -664,17 +1145,46 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
               ),
             ),
             ),
-          _Composer(
-            controller: _input,
-            sending: _sending,
-            workingLabel: (_run != null && _run!.sending && _run!.startedAt != null)
-                ? _clock(DateTime.now().difference(_run!.startedAt!))
-                : null,
-            modelName: _hasModel ? _modelLabel : null,
-            modelReady: _hasModel,
-            onPickModel: _pickModel,
-            onSend: _send,
-            onStop: _stop,
+          ListenableBuilder(
+            listenable: context.read<AppState>().followUpQueue,
+            builder: (builderContext, _) {
+              final queue = builderContext.read<AppState>().followUpQueue;
+              final queued = queue.items(_queueKey);
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (queued.isNotEmpty)
+                    FollowUpQueueBar(
+                      items: queued,
+                      sending: _sending,
+                      onSteer: (item) => _steerQueued(item),
+                      onEdit: (item) => _editQueued(item),
+                      onRemove: (item) => _removeQueued(item),
+                      onMove: (item, delta) => _moveQueued(item, delta),
+                      onRunNext: () => _runQueueNext(),
+                      onClear: () => _clearQueue(),
+                    ),
+                  _Composer(
+                    controller: _input,
+                    sending: _sending,
+                    workingLabel: (_run != null && _run!.sending && _run!.startedAt != null)
+                        ? _clock(DateTime.now().difference(_run!.startedAt!))
+                        : null,
+                    followUpMode: queue.mode,
+                    onToggleFollowUp: _toggleFollowUpMode,
+                    modelName: _hasModel ? _modelLabel : null,
+                    modelReady: _hasModel,
+                    pending: _pending,
+                    picking: _picking,
+                    onAdd: _openAttachSheet,
+                    onRemovePending: _removePending,
+                    onPickModel: _pickModel,
+                    onSend: _send,
+                    onStop: _stop,
+                  ),
+                ],
+              );
+            },
           ),
         ],
       ),
@@ -859,6 +1369,7 @@ class _MessageBubble extends StatelessWidget {
   final bool showThinking;
   final bool suppressWait;
   final VoidCallback? onRegenerate;
+  final VoidCallback? onMore;
   final ValueChanged<String>? onPrompt;
   final Future<void> Function(Map<String, dynamic>, bool)? onDecide;
   final void Function(Map<String, dynamic>)? onAlways;
@@ -867,6 +1378,7 @@ class _MessageBubble extends StatelessWidget {
     this.showThinking = true,
     this.suppressWait = false,
     this.onRegenerate,
+    this.onMore,
     this.onPrompt,
     this.onDecide,
     this.onAlways,
@@ -880,9 +1392,10 @@ class _MessageBubble extends StatelessWidget {
     if (isUser) {
       return Padding(
         padding: const EdgeInsets.only(bottom: 12, left: 40),
-        child: Align(
-          alignment: Alignment.centerRight,
-          child: ConstrainedBox(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            ConstrainedBox(
             constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.78),
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
@@ -906,12 +1419,50 @@ class _MessageBubble extends StatelessWidget {
                   BoxShadow(color: scheme.primary.withValues(alpha: 0.18), blurRadius: 14, offset: const Offset(0, 5)),
                 ],
               ),
-              child: SelectableText(
-                message.text,
-                style: const TextStyle(fontSize: 14.5, height: 1.35),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (message.hasMedia)
+                    Padding(
+                      padding: EdgeInsets.only(bottom: message.text.trim().isEmpty ? 0 : 8),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: ChatMediaView(parts: message.parts),
+                      ),
+                    ),
+                  if (message.text.isNotEmpty)
+                    SelectableText(
+                      message.text,
+                      style: const TextStyle(fontSize: 14.5, height: 1.35),
+                    ),
+                ],
               ),
             ),
-          ),
+            ),
+            if (onMore != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: onMore,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'Edit · Copy · Delete',
+                          style: TextStyle(fontSize: 10.5, color: scheme.onSurface.withValues(alpha: 0.42)),
+                        ),
+                        const SizedBox(width: 2),
+                        Icon(Icons.more_horiz_rounded, size: 14, color: scheme.onSurface.withValues(alpha: 0.45)),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+          ],
         ),
       );
     }
@@ -936,6 +1487,11 @@ class _MessageBubble extends StatelessWidget {
                   Padding(
                     padding: const EdgeInsets.only(top: 6),
                     child: _ToolTrace(tools: message.tools, status: message.statusText, onDecide: onDecide, onAlways: onAlways),
+                  ),
+                if (message.hasMedia)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: ChatMediaView(parts: message.parts),
                   ),
                 if (text.isNotEmpty)
                   Padding(
@@ -1037,10 +1593,35 @@ class _MessageBubble extends StatelessWidget {
                           const SizedBox(width: 6),
                           _ActionChip(icon: Icons.refresh_rounded, label: 'Regenerate', onTap: onRegenerate!),
                         ],
-                        const Spacer(),
-                        Text(
-                          '${text.length} chars · ~${(text.length / 4).ceil()} tokens',
-                          style: TextStyle(fontSize: 11, color: scheme.onSurface.withValues(alpha: 0.45)),
+                        if (onMore != null) ...[
+                          const SizedBox(width: 6),
+                          Material(
+                            color: scheme.surfaceContainer,
+                            borderRadius: BorderRadius.circular(16),
+                            child: InkWell(
+                              onTap: onMore,
+                              borderRadius: BorderRadius.circular(16),
+                              child: Container(
+                                padding: const EdgeInsets.all(6),
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(16),
+                                  border: Border.all(color: scheme.outlineVariant),
+                                ),
+                                child: Icon(Icons.more_horiz_rounded,
+                                    size: 15, color: scheme.onSurface.withValues(alpha: 0.7)),
+                              ),
+                            ),
+                          ),
+                        ],
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            '${text.length} chars · ~${(text.length / 4).ceil()} tokens',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.right,
+                            style: TextStyle(fontSize: 11, color: scheme.onSurface.withValues(alpha: 0.45)),
+                          ),
                         ),
                       ],
                     ),
@@ -1401,21 +1982,33 @@ class _Composer extends StatefulWidget {
   final TextEditingController controller;
   final bool sending;
   final String? workingLabel;
+  final FollowUpMode followUpMode;
+  final VoidCallback onToggleFollowUp;
   final String? modelName;
   final bool modelReady;
   final VoidCallback onPickModel;
   final VoidCallback onSend;
   final VoidCallback onStop;
+  final List<PendingAttachment> pending;
+  final bool picking;
+  final VoidCallback onAdd;
+  final ValueChanged<String> onRemovePending;
 
   const _Composer({
     required this.controller,
     required this.sending,
     this.workingLabel,
+    this.followUpMode = FollowUpMode.queue,
+    required this.onToggleFollowUp,
     required this.modelName,
     required this.modelReady,
     required this.onPickModel,
     required this.onSend,
     required this.onStop,
+    this.pending = const [],
+    this.picking = false,
+    required this.onAdd,
+    required this.onRemovePending,
   });
 
   @override
@@ -1425,10 +2018,22 @@ class _Composer extends StatefulWidget {
 class _ComposerState extends State<_Composer> {
   final _focusNode = FocusNode();
   bool _focused = false;
+  bool _hasContent = false;
+
+  bool _computeHasContent() =>
+      widget.controller.text.trim().isNotEmpty || widget.pending.isNotEmpty;
+
+  void _onControllerChanged() {
+    if (!mounted) return;
+    final now = _computeHasContent();
+    if (now != _hasContent) setState(() => _hasContent = now);
+  }
 
   @override
   void initState() {
     super.initState();
+    _hasContent = _computeHasContent();
+    widget.controller.addListener(_onControllerChanged);
     _focusNode.addListener(() {
       if (mounted && _focused != _focusNode.hasFocus) {
         setState(() => _focused = _focusNode.hasFocus);
@@ -1437,9 +2042,95 @@ class _ComposerState extends State<_Composer> {
   }
 
   @override
+  void didUpdateWidget(covariant _Composer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onControllerChanged);
+      widget.controller.addListener(_onControllerChanged);
+    }
+    final now = _computeHasContent();
+    if (now != _hasContent) _hasContent = now;
+  }
+
+  @override
   void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
     _focusNode.dispose();
     super.dispose();
+  }
+
+  /// While a reply is streaming the composer can hold a follow-up: this little
+  /// button sends it according to the current Queue / Steer mode.
+  Widget _followUpSendButton(double size) {
+    final scheme = context.colors;
+    final steer = widget.followUpMode == FollowUpMode.steer;
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: scheme.primary.withValues(alpha: 0.14),
+        shape: BoxShape.circle,
+        border: Border.all(color: scheme.primary.withValues(alpha: 0.35)),
+      ),
+      child: IconButton(
+        onPressed: widget.onSend,
+        tooltip: steer
+            ? 'Steer: stop this reply and send this now'
+            : 'Queue: send when this reply finishes',
+        padding: EdgeInsets.zero,
+        icon: Icon(
+          steer ? Icons.bolt_rounded : Icons.low_priority_rounded,
+          size: 20,
+          color: scheme.primary,
+        ),
+      ),
+    );
+  }
+
+  /// Queue / Steer toggle shown in the model row while (and before) a reply
+  /// streams.
+  Widget _followUpModePill(ColorScheme scheme) {
+    final steer = widget.followUpMode == FollowUpMode.steer;
+    return Tooltip(
+      message: steer
+          ? 'Steer: sending during a reply stops it and sends your message now'
+          : 'Queue: messages typed during a reply wait and go out when it finishes',
+      child: InkWell(
+        onTap: widget.onToggleFollowUp,
+        borderRadius: BorderRadius.circular(14),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+          decoration: BoxDecoration(
+            color: steer
+                ? scheme.primary.withValues(alpha: 0.14)
+                : scheme.surfaceContainerHighest.withValues(alpha: 0.55),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: steer ? scheme.primary.withValues(alpha: 0.4) : scheme.outlineVariant,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                steer ? Icons.bolt_rounded : Icons.low_priority_rounded,
+                size: 13,
+                color: steer ? scheme.primary : scheme.onSurface.withValues(alpha: 0.6),
+              ),
+              const SizedBox(width: 4),
+              Text(
+                steer ? 'Steer' : 'Queue',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: steer ? scheme.primary : scheme.onSurface.withValues(alpha: 0.65),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -1452,12 +2143,20 @@ class _ComposerState extends State<_Composer> {
     final view = View.of(context);
     final keyboard = view.viewInsets.bottom / view.devicePixelRatio;
     final compact = (MediaQuery.sizeOf(context).height - keyboard) < 400;
+    final strip = widget.pending.isEmpty
+        ? null
+        : PendingAttachmentStrip(
+            attachments: widget.pending,
+            onRemove: widget.onRemovePending,
+            enabled: !widget.sending,
+          );
     final column = Column(
       mainAxisSize: MainAxisSize.min,
       children: compact
-          ? [_compactRow(context, scheme)]
+          ? [?strip, _compactRow(context, scheme)]
           : [
               _modelRow(scheme),
+              ?strip,
               const SizedBox(height: 2),
               _inputRow(context, scheme),
             ],
@@ -1528,6 +2227,8 @@ class _ComposerState extends State<_Composer> {
             ),
           ),
         ),
+        const SizedBox(width: 6),
+        _followUpModePill(scheme),
       ],
     );
   }
@@ -1581,13 +2282,32 @@ class _ComposerState extends State<_Composer> {
             color: widget.modelReady ? scheme.primary : scheme.onSurface.withValues(alpha: 0.55),
           ),
         ),
+        _attachButton(scheme, 40),
         Expanded(child: _field(context, scheme)),
         const SizedBox(width: 6),
-        if (widget.sending)
-          _stopButton()
-        else
+        if (widget.sending) ...[
+          if (_hasContent) _followUpSendButton(36),
+          if (_hasContent) const SizedBox(width: 4),
+          _stopButton(),
+        ] else
           _sendButton(40),
       ],
+    );
+  }
+
+  Widget _attachButton(ColorScheme scheme, double size) {
+    final busy = widget.picking;
+    return SizedBox(
+      width: size,
+      height: size,
+      child: IconButton(
+        onPressed: widget.sending || busy ? null : widget.onAdd,
+        tooltip: 'Attach photo, video, audio or file',
+        padding: EdgeInsets.zero,
+        icon: busy
+            ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+            : Icon(Icons.attach_file_rounded, size: 22, color: scheme.onSurface.withValues(alpha: 0.62)),
+      ),
     );
   }
 
@@ -1595,9 +2315,16 @@ class _ComposerState extends State<_Composer> {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
+        _attachButton(scheme, 42),
+        const SizedBox(width: 2),
         Expanded(child: _field(context, scheme)),
         const SizedBox(width: 8),
-        _sendButton(44),
+        if (widget.sending) ...[
+          if (_hasContent) _followUpSendButton(40),
+          if (_hasContent) const SizedBox(width: 6),
+          _stopButton(40),
+        ] else
+          _sendButton(44),
       ],
     );
   }
@@ -1611,7 +2338,11 @@ class _ComposerState extends State<_Composer> {
       textCapitalization: TextCapitalization.sentences,
       textInputAction: TextInputAction.newline,
       decoration: InputDecoration(
-        hintText: 'Message the model…',
+        hintText: widget.sending
+            ? (widget.followUpMode == FollowUpMode.steer
+                ? 'Type to steer this reply…'
+                : 'Type to queue a follow-up…')
+            : 'Message the model…',
         filled: true,
         fillColor: isGlassPlatform
             ? Colors.white.withValues(alpha: context.isDark ? 0.07 : 0.32)

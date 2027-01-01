@@ -24,6 +24,7 @@ class _PairingPageState extends State<PairingPage> {
   bool _obscure = true;
   String? _error;
   bool _busy = false;
+  bool _pairing = false;
 
   @override
   void dispose() {
@@ -35,6 +36,7 @@ class _PairingPageState extends State<PairingPage> {
   }
 
   Future<void> _connect() async {
+    if (_busy) return;
     final app = context.read<AppState>();
     setState(() {
       _busy = true;
@@ -59,9 +61,18 @@ class _PairingPageState extends State<PairingPage> {
   }
 
   Future<void> _scan() async {
-    final result = await Navigator.of(context).push<String>(
-      MaterialPageRoute(builder: (_) => const QrScanPage()),
-    );
+    // Guard against rapid double-taps opening two scanners (or two pair()
+    // calls) in parallel.
+    if (_pairing || _busy) return;
+    _pairing = true;
+    String? result;
+    try {
+      result = await Navigator.of(context).push<String>(
+        MaterialPageRoute(builder: (_) => const QrScanPage()),
+      );
+    } finally {
+      _pairing = false;
+    }
     if (result == null || !mounted) return;
     final parsed = AppState.parsePairing(result);
     if (parsed.url.isEmpty) {

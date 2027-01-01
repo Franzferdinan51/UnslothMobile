@@ -41,7 +41,7 @@ class FakeApi extends StudioApi {
   Future<void> saveThread(ChatThread t) async {}
 
   @override
-  Future<void> syncMessages(String threadId, List<ChatMessage> msgs) async {}
+  Future<void> syncMessages(String threadId, List<ChatMessage> msgs, {List<String> deletedIds = const [], bool pruneMissing = false}) async {}
 
   @override
   Future<void> confirmToolCall({required String approvalId, required bool allow, String? sessionId}) async {}

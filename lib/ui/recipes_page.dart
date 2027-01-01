@@ -70,6 +70,14 @@ num? _num(Map<String, dynamic> m, List<String> keys) {
   return null;
 }
 
+Object? _firstPresent(Map<String, dynamic> m, List<String> keys) {
+  for (final k in keys) {
+    final v = m[k];
+    if (v != null && v.toString().isNotEmpty) return v;
+  }
+  return null;
+}
+
 /// Walks [payload] recursively and counts list-valued entries under the given
 /// keys (nodes / blocks / steps / columns / fields / outputs). The recipe
 /// payload schema is opaque, so this is a best-effort summary.
@@ -89,9 +97,25 @@ Map<String, int> _countPayloadLists(dynamic node, List<String> keys, Map<String,
   return counts;
 }
 
-String _formatEpochMs(num? v) {
-  if (v == null || v == 0) return '—';
-  final dt = DateTime.fromMillisecondsSinceEpoch(v.toInt());
+/// Formats a server timestamp that may be epoch milliseconds, epoch
+/// seconds, or an ISO-8601 string. Returns '—' when unparseable.
+String _formatEpochMs(Object? v) {
+  if (v == null) return '—';
+  DateTime? dt;
+  if (v is num) {
+    if (v == 0) return '—';
+    // Epoch seconds are ~1.7e9; milliseconds are ~1.7e12.
+    dt = DateTime.fromMillisecondsSinceEpoch(v < 1e11 ? (v * 1000).toInt() : v.toInt());
+  } else if (v is String) {
+    dt = DateTime.tryParse(v.trim());
+    if (dt == null) {
+      final asNum = num.tryParse(v.trim());
+      if (asNum != null && asNum > 0) {
+        dt = DateTime.fromMillisecondsSinceEpoch(asNum < 1e11 ? (asNum * 1000).toInt() : asNum.toInt());
+      }
+    }
+  }
+  if (dt == null) return '—';
   return '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')} '
       '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
 }
@@ -183,7 +207,11 @@ class _RecipesPageState extends State<RecipesPage> {
     if (ok != true) return;
     if (!mounted) return;
     setState(() => _jobBusy = true);
-    final api = context.read<AppState>().api!;
+    final api = context.read<AppState>().api;
+    if (api == null) {
+      if (mounted) setState(() => _jobBusy = false);
+      return;
+    }
     try {
       await api.cancelJob(jobId);
       if (!mounted) return;
@@ -202,8 +230,11 @@ class _RecipesPageState extends State<RecipesPage> {
     if (id.isEmpty) return;
     Map<String, dynamic> detail = recipe;
     try {
-      final fetched = await context.read<AppState>().api!.fetchRecipe(id);
-      if (fetched.isNotEmpty) detail = fetched;
+      final api = context.read<AppState>().api;
+      if (api != null) {
+        final fetched = await api.fetchRecipe(id);
+        if (fetched.isNotEmpty) detail = fetched;
+      }
     } catch (_) {
       // Fall back to the list entry if the detail fetch fails.
     }
@@ -338,8 +369,8 @@ class _RecipeCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = context.colors;
     final name = _str(recipe, const ['name', 'title'], 'Untitled recipe');
-    final updated = _num(recipe, const ['updatedAt', 'updated_at', 'updated']);
-    final created = _num(recipe, const ['createdAt', 'created_at', 'created']);
+    final updated = _firstPresent(recipe, const ['updatedAt', 'updated_at', 'updated']);
+    final created = _firstPresent(recipe, const ['createdAt', 'created_at', 'created']);
     final subtitle = updated != null
         ? 'Updated ${_formatEpochMs(updated)}'
         : created != null
@@ -412,10 +443,10 @@ class _RecipeDetailSheet extends StatelessWidget {
           Text(name, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
           const SizedBox(height: 10),
           KVRow('ID', _str(recipe, const ['id', 'recipe_id', 'recipeId'])),
-          if (_num(recipe, const ['createdAt', 'created_at', 'created']) != null)
-            KVRow('Created', _formatEpochMs(_num(recipe, const ['createdAt', 'created_at', 'created']))),
-          if (_num(recipe, const ['updatedAt', 'updated_at', 'updated']) != null)
-            KVRow('Updated', _formatEpochMs(_num(recipe, const ['updatedAt', 'updated_at', 'updated']))),
+          if (_firstPresent(recipe, const ['createdAt', 'created_at', 'created']) != null)
+            KVRow('Created', _formatEpochMs(_firstPresent(recipe, const ['createdAt', 'created_at', 'created']))),
+          if (_firstPresent(recipe, const ['updatedAt', 'updated_at', 'updated']) != null)
+            KVRow('Updated', _formatEpochMs(_firstPresent(recipe, const ['updatedAt', 'updated_at', 'updated']))),
           if (_str(recipe, const ['learningRecipeId', 'learning_recipe_id']).isNotEmpty)
             KVRow('Learning recipe', _str(recipe, const ['learningRecipeTitle', 'learning_recipe_title', 'learningRecipeId'])),
           const SizedBox(height: 6),

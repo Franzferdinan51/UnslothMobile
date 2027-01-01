@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 
 import '../core/api_client.dart';
+import '../core/api_ext_models.dart';
 import '../core/app_state.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
@@ -19,10 +20,12 @@ class ModelsPage extends StatefulWidget {
 }
 
 class _ModelsPageState extends State<ModelsPage> with AutomaticKeepAliveClientMixin {
+  String _instFilter = 'all';
   int _tab = 0;
   List<ModelInfo> _models = [];
   List<StudioProvider> _providers = [];
   List<Map<String, dynamic>> _downloads = [];
+  List<Map<String, dynamic>> _cached = [];
   List<Map<String, dynamic>> _results = [];
   bool _loading = true;
   bool _searching = false;
@@ -53,7 +56,26 @@ class _ModelsPageState extends State<ModelsPage> with AutomaticKeepAliveClientMi
     final api = context.read<AppState>().api;
     if (api == null || !mounted) return;
     try {
-      final d = await api.activeDownloads();
+      var d = await api.activeDownloads();
+      // Enrich each active download with the detailed progress endpoint
+      // (bytes downloaded / total, speed) when the server reports it.
+      if (d.isNotEmpty) {
+        final enriched = <Map<String, dynamic>>[];
+        for (final entry in d) {
+          final repoId = (entry['repo_id'] ?? entry['name'] ?? '').toString();
+          if (repoId.isEmpty) {
+            enriched.add(entry);
+            continue;
+          }
+          try {
+            final p = await api.fetchDownloadProgress(repoId);
+            enriched.add(p == null ? entry : {...entry, ...p});
+          } catch (_) {
+            enriched.add(entry);
+          }
+        }
+        d = enriched;
+      }
       if (!mounted) return;
       if (d.isNotEmpty || _downloads.isNotEmpty) setState(() => _downloads = d);
       if (_busyId != null) {
@@ -85,6 +107,7 @@ class _ModelsPageState extends State<ModelsPage> with AutomaticKeepAliveClientMi
         _error = null;
       });
       await _loadProviders();
+      await _loadCached();
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -106,8 +129,33 @@ class _ModelsPageState extends State<ModelsPage> with AutomaticKeepAliveClientMi
     } catch (_) {}
   }
 
+  /// Cached-on-disk models are best-effort: a 404 on this server build
+  /// just means the section stays hidden.
+  Future<void> _loadCached() async {
+    final api = context.read<AppState>().api;
+    if (api == null || !mounted) return;
+    try {
+      final cached = await api.fetchCachedModels();
+      if (!mounted) return;
+      setState(() => _cached = cached);
+    } catch (_) {}
+  }
+
+  Future<void> _cancelDownload(String repoId) async {
+    final api = context.read<AppState>().api;
+    if (api == null || repoId.isEmpty) return;
+    try {
+      await api.cancelDownload(repoId);
+      await _refreshQuiet();
+      if (mounted) toast(context, 'Download cancelled');
+    } catch (e) {
+      if (mounted) toast(context, e is StudioApiException ? e.message : 'Cancel failed: $e');
+    }
+  }
+
   Future<void> _toggleLoad(ModelInfo m) async {
-    final api = context.read<AppState>().api!;
+    final api = context.read<AppState>().api;
+    if (api == null) return;
     try {
       if (m.loaded) {
         final ok = await _confirmUnload(m);
@@ -178,6 +226,17 @@ class _ModelsPageState extends State<ModelsPage> with AutomaticKeepAliveClientMi
     }
   }
 
+  Future<void> _openScanFolders() async {
+    final api = context.read<AppState>().api;
+    if (api == null) return;
+    await showStudioSheet<void>(
+      scroll: true,
+      context: context,
+      builder: (_) => _ScanFoldersSheet(api: api),
+    );
+    if (mounted) _refresh();
+  }
+
   Future<void> _openRepo(Map<String, dynamic> repo) async {
     final id = (repo['id'] ?? '').toString();
     final isGguf = id.toLowerCase().contains('gguf');
@@ -189,7 +248,8 @@ class _ModelsPageState extends State<ModelsPage> with AutomaticKeepAliveClientMi
         meta: repo,
         isGguf: isGguf,
         onDownload: (variant) async {
-          final api = context.read<AppState>().api!;
+          final api = context.read<AppState>().api;
+          if (api == null) throw Exception('Not connected');
           await api.downloadModel(id, variant: variant);
           if (mounted) {
             toast(context, 'Download started on the server');
@@ -236,13 +296,28 @@ class _ModelsPageState extends State<ModelsPage> with AutomaticKeepAliveClientMi
               ],
             ),
           ),
-          if (_downloads.isNotEmpty) _DownloadsStrip(downloads: _downloads),
+          if (_downloads.isNotEmpty) _DownloadsStrip(downloads: _downloads, onCancel: _cancelDownload),
           Expanded(
             child: _tab == 0 ? _buildInstalled() : _buildDiscover(),
           ),
         ],
       ),
     );
+  }
+
+  List<ModelInfo> get _filteredInstalled {
+    switch (_instFilter) {
+      case 'loaded':
+        return _models.where((m) => m.loaded).toList();
+      case 'gguf':
+        return _models.where((m) => m.isGguf).toList();
+      case 'mlx':
+        return _models.where((m) => m.isMlx).toList();
+      case 'vision':
+        return _models.where((m) => m.isVision).toList();
+      default:
+        return _models;
+    }
   }
 
   Widget _buildInstalled() {
@@ -263,9 +338,35 @@ class _ModelsPageState extends State<ModelsPage> with AutomaticKeepAliveClientMi
       child: ListView(
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
         children: [
-          if (_models.isNotEmpty) ...[
-            const SectionHeader('On this server'),
-            for (final m in _models)
+          Row(
+            children: [
+              const Expanded(child: SectionHeader('On this server')),
+              OutlinedButton.icon(
+                onPressed: _openScanFolders,
+                icon: const Icon(Icons.manage_search_rounded, size: 16),
+                label: const Text('Scan folders'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: [
+              for (final f in [('all', 'All'), ('loaded', 'Loaded'), ('gguf', 'GGUF'), ('mlx', 'MLX'), ('vision', 'Vision')])
+                ChoiceChip(
+                  label: Text(f.$2, style: const TextStyle(fontSize: 11.5)),
+                  selected: _instFilter == f.$1,
+                  showCheckmark: false,
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  onSelected: (_) => setState(() => _instFilter = f.$1),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (_filteredInstalled.isNotEmpty) ...[
+            for (final m in _filteredInstalled)
               Padding(
                 padding: const EdgeInsets.only(bottom: 10),
                 child: _ModelCard(
@@ -278,10 +379,41 @@ class _ModelsPageState extends State<ModelsPage> with AutomaticKeepAliveClientMi
             Padding(
               padding: const EdgeInsets.only(top: 8, bottom: 2),
               child: Text(
-                'No models installed on this server.',
+                _models.isNotEmpty ? 'No models match this filter.' : 'No models installed on this server.',
                 style: TextStyle(fontSize: 12.5, color: context.colors.onSurface.withValues(alpha: 0.55)),
               ),
             ),
+          if (_cached.isNotEmpty) ...[
+            const SectionHeader('Cached on disk'),
+            for (final c in _cached)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: StudioCard(
+                  padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          (c['repo_id'] ?? c['id'] ?? c['name'] ?? 'Cached model').toString(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        formatBytes(asNum(c['size_bytes']) ?? asNum(c['total_size_bytes']) ?? asNum(c['size'])),
+                        style: TextStyle(fontSize: 12, color: context.colors.onSurface.withValues(alpha: 0.55)),
+                      ),
+                      if (c['partial'] == true) ...[
+                        const SizedBox(width: 8),
+                        const StatusPill(label: 'Partial', color: StudioColors.warning),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+          ],
           const SectionHeader('External providers'),
           Padding(
             padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
@@ -388,8 +520,8 @@ class _ModelsPageState extends State<ModelsPage> with AutomaticKeepAliveClientMi
                           const SizedBox(height: 4),
                           Text(
                             [
-                              '↓ ${Fmt.compact((r['downloads'] as num?) ?? 0)}',
-                              '♥ ${((r['likes'] as num?) ?? 0).toString()}',
+                              '↓ ${Fmt.compact(asNum(r['downloads']) ?? 0)}',
+                              '♥ ${(asNum(r['likes']) ?? 0).toString()}',
                               if (r['pipeline_tag'] != null) r['pipeline_tag'].toString(),
                             ].join('   ·   '),
                             style: TextStyle(fontSize: 11.5, color: scheme.onSurface.withValues(alpha: 0.55)),
@@ -466,7 +598,7 @@ class _ModelCard extends StatelessWidget {
                       model.id,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 11, color: scheme.onSurface.withValues(alpha: 0.45)),
+                      style: TextStyle(fontSize: 11.5, color: scheme.onSurface.withValues(alpha: 0.6)),
                     ),
                   ],
                 ),
@@ -476,40 +608,54 @@ class _ModelCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 10),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              for (final t in tags)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: scheme.onSurface.withValues(alpha: 0.06),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(
-                    t,
-                    style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: scheme.onSurface.withValues(alpha: 0.65)),
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 12),
           Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               Expanded(
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final t in tags)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: scheme.onSurface.withValues(alpha: 0.06),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          t,
+                          style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: scheme.onSurface.withValues(alpha: 0.7)),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              SizedBox(
+                height: 34,
+                width: 104,
                 child: model.loaded
                     ? OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          foregroundColor: StudioColors.success,
+                        ),
                         onPressed: busy ? null : onToggle,
-                        icon: const Icon(Icons.power_settings_new_rounded, size: 17),
-                        label: const Text('Unload'),
+                        icon: const Icon(Icons.power_settings_new_rounded, size: 15),
+                        label: const Text('Unload', style: TextStyle(fontSize: 12)),
                       )
-                    : FilledButton.icon(
+                    : FilledButton.tonalIcon(
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
                         onPressed: busy ? null : onToggle,
                         icon: busy
-                            ? const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2))
-                            : const Icon(Icons.play_arrow_rounded, size: 18),
-                        label: Text(busy ? 'Loading…' : 'Load'),
+                            ? const SizedBox(width: 13, height: 13, child: CircularProgressIndicator(strokeWidth: 2))
+                            : const Icon(Icons.play_arrow_rounded, size: 16),
+                        label: Text(busy ? 'Loading…' : 'Load', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
                       ),
               ),
             ],
@@ -559,7 +705,7 @@ class _ProviderCard extends StatelessWidget {
                         provider.baseUrl,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 11, color: scheme.onSurface.withValues(alpha: 0.45)),
+                        style: TextStyle(fontSize: 11.5, color: scheme.onSurface.withValues(alpha: 0.6)),
                       ),
                     ],
                   ],
@@ -622,7 +768,8 @@ class _ProviderCard extends StatelessWidget {
 
 class _DownloadsStrip extends StatelessWidget {
   final List<Map<String, dynamic>> downloads;
-  const _DownloadsStrip({required this.downloads});
+  final Future<void> Function(String repoId) onCancel;
+  const _DownloadsStrip({required this.downloads, required this.onCancel});
 
   @override
   Widget build(BuildContext context) {
@@ -655,12 +802,23 @@ class _DownloadsStrip extends StatelessWidget {
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
                           ),
-                          if (d['progress'] != null || d['percent'] != null) ...[
-                            const SizedBox(height: 5),
-                            StudioBar(value: ((d['progress'] ?? d['percent'] ?? 0) as num).toDouble() / (d['percent'] != null ? 100 : 1), height: 5),
-                          ],
+                          const SizedBox(height: 5),
+                          StudioBar(value: downloadProgress01(d), height: 5),
+                          const SizedBox(height: 4),
+                          Text(
+                            [
+                              downloadSummary(d),
+                              if (downloadSpeedBps(d) != null) '${formatBytes(downloadSpeedBps(d))}/s',
+                            ].join('   ·   '),
+                            style: TextStyle(fontSize: 11, color: scheme.onSurface.withValues(alpha: 0.55)),
+                          ),
                         ],
                       ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.cancel_rounded, size: 18),
+                      tooltip: 'Cancel download',
+                      onPressed: () => onCancel((d['repo_id'] ?? d['name'] ?? '').toString()),
                     ),
                   ],
                 ),
@@ -708,7 +866,8 @@ class _RepoSheetState extends State<_RepoSheet> {
       _error = null;
     });
     try {
-      final api = context.read<AppState>().api!;
+      final api = context.read<AppState>().api;
+      if (api == null) throw Exception('Not connected');
       final j = await api.get('/api/hub/gguf-variants', query: {'repo_id': widget.repoId});
       final out = <Map<String, dynamic>>[];
       if (j is Map && j['variants'] is List) {
@@ -761,8 +920,8 @@ class _RepoSheetState extends State<_RepoSheet> {
           const SizedBox(height: 4),
           Text(
             [
-              '↓ ${Fmt.compact((meta['downloads'] as num?) ?? 0)}',
-              '♥ ${((meta['likes'] as num?) ?? 0).toString()}',
+              '↓ ${Fmt.compact(asNum(meta['downloads']) ?? 0)}',
+              '♥ ${(asNum(meta['likes']) ?? 0).toString()}',
               if (meta['pipeline_tag'] != null) meta['pipeline_tag'].toString(),
             ].join('   ·   '),
             style: TextStyle(fontSize: 12, color: scheme.onSurface.withValues(alpha: 0.55)),
@@ -815,7 +974,7 @@ class _RepoSheetState extends State<_RepoSheet> {
                                       ),
                                       const SizedBox(height: 2),
                                       Text(
-                                        Fmt.bytes((v['download_size_bytes'] ?? v['size_bytes'] ?? 0) as num),
+                                        Fmt.bytes(asNum(v['download_size_bytes']) ?? asNum(v['size_bytes']) ?? 0),
                                         style: TextStyle(fontSize: 11.5, color: scheme.onSurface.withValues(alpha: 0.55)),
                                       ),
                                     ],
@@ -854,6 +1013,193 @@ class _RepoSheetState extends State<_RepoSheet> {
           Text(
             'The model is downloaded to your Studio server, then appears in Installed.',
             style: TextStyle(fontSize: 11.5, color: scheme.onSurface.withValues(alpha: 0.5)),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Scan-folder manager: list configured folders, add a folder path, and
+/// show the server's recommended folders. Only exposes what the
+/// scan-folders endpoints support (list + add); no delete/scan trigger is
+/// offered because the server does not define one for this build.
+class _ScanFoldersSheet extends StatefulWidget {
+  final StudioApi api;
+  const _ScanFoldersSheet({required this.api});
+
+  @override
+  State<_ScanFoldersSheet> createState() => _ScanFoldersSheetState();
+}
+
+class _ScanFoldersSheetState extends State<_ScanFoldersSheet> {
+  List<Map<String, dynamic>> _folders = [];
+  List<Map<String, dynamic>> _recommended = [];
+  bool _loading = true;
+  bool _adding = false;
+  String? _error;
+  final _pathCtrl = TextEditingController();
+  bool _recursive = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _pathCtrl.addListener(() {
+      if (mounted) setState(() {});
+    });
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _pathCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final folders = await widget.api.fetchScanFolders();
+      final recommended = await widget.api.fetchRecommendedFolders();
+      if (!mounted) return;
+      setState(() {
+        _folders = folders;
+        _recommended = recommended;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = e is StudioApiException ? e.message : e.toString();
+      });
+    }
+  }
+
+  Future<void> _add() async {
+    final path = _pathCtrl.text.trim();
+    if (path.isEmpty || _adding) return;
+    setState(() => _adding = true);
+    try {
+      await widget.api.addScanFolder(path, recursive: _recursive);
+      if (!mounted) return;
+      _pathCtrl.clear();
+      await _load();
+      if (mounted) toast(context, 'Folder added');
+    } catch (e) {
+      if (mounted) toast(context, e is StudioApiException ? e.message : 'Could not add folder: $e');
+    } finally {
+      if (mounted) setState(() => _adding = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colors;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 0, 18, 24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Scan folders', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 4),
+          Text(
+            'Folders the server scans for local models (GGUF files on disk).',
+            style: TextStyle(fontSize: 12, color: scheme.onSurface.withValues(alpha: 0.55)),
+          ),
+          const SizedBox(height: 14),
+          if (_error != null) ErrorBox(_error!, onRetry: _load),
+          if (_loading)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 24),
+              child: Center(child: CircularProgressIndicator()),
+            )
+          else if (_folders.isEmpty)
+            const EmptyState(
+              icon: Icons.folder_open_rounded,
+              title: 'No scan folders',
+              message: 'Add a folder on the server that holds local model files.',
+            )
+          else
+            ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.35),
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  for (final f in _folders)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: StudioCard(
+                        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              (f['path'] ?? '').toString(),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              [
+                                if (f['recursive'] == true) 'Recursive',
+                                if (f['status'] != null) f['status'].toString(),
+                                if (f['id'] != null) 'id ${f['id']}',
+                              ].join('   ·   '),
+                              style: TextStyle(fontSize: 11.5, color: scheme.onSurface.withValues(alpha: 0.55)),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          if (_recommended.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            const Text('Recommended', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final r in _recommended)
+                  ActionChip(
+                    label: Text((r['path'] ?? r['name'] ?? r['id'] ?? '').toString()),
+                    onPressed: () => setState(() => _pathCtrl.text = (r['path'] ?? '').toString()),
+                  ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 14),
+          TextField(
+            controller: _pathCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Folder path on the server',
+              hintText: '/path/to/models',
+            ),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Scan recursively', style: TextStyle(fontSize: 13)),
+            value: _recursive,
+            onChanged: (v) => setState(() => _recursive = v),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: _adding || _pathCtrl.text.trim().isEmpty ? null : _add,
+              icon: _adding
+                  ? const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.add_rounded, size: 18),
+              label: const Text('Add folder'),
+            ),
           ),
         ],
       ),

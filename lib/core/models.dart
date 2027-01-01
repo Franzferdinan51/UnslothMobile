@@ -117,7 +117,15 @@ class ChatThread {
 class ChatPart {
   final String type;
   String text;
-  ChatPart(this.type, this.text);
+  final String? name;
+  final String? mime;
+  final String? format;
+  int? sizeBytes;
+  ChatPart(this.type, this.text, {this.name, this.mime, this.format, this.sizeBytes});
+
+  /// A file/media attachment carried by the message (photo, video, audio clip
+  /// or document), as opposed to visible caret text.
+  bool get isMedia => type == 'image_url' || type == 'video_url' || type == 'audio' || type == 'document';
 }
 
 class ChatMessage {
@@ -134,18 +142,177 @@ class ChatMessage {
   /// "Searching: Huber Heights weather".
   String? statusText;
 
+  /// Studio chat attachments attached to this message (preserved across syncs).
+  final List<Map<String, dynamic>> attachments;
+
   ChatMessage({
     required this.id,
     required this.role,
     required this.parts,
     DateTime? createdAt,
     this.streaming = false,
-  }) : createdAt = createdAt ?? DateTime.now();
+    List<Map<String, dynamic>>? attachments,
+  })  : createdAt = createdAt ?? DateTime.now(),
+        attachments = attachments ?? [];
 
   String get text => parts.where((p) => p.type == 'text').map((p) => p.text).join();
   String get reasoning => parts.where((p) => p.type == 'reasoning').map((p) => p.text).join();
   bool get isUser => role == 'user';
   bool get isAssistant => role == 'assistant';
+
+  /// Media/document parts attached to this message (photos, video, audio, docs).
+  List<ChatPart> get mediaParts => parts.where((p) => p.isMedia).toList();
+  bool get hasMedia => parts.any((p) => p.isMedia);
+
+  static String? _imageUrlFromPart(Map item) {
+    final raw = item['image_url'] ?? item['image'] ?? item['url'] ?? item['input_image'];
+    if (raw is String && (raw.startsWith('data:') || raw.startsWith('http://') || raw.startsWith('https://'))) {
+      return raw;
+    }
+    if (raw is Map) {
+      final u = raw['url'] ?? raw['data'];
+      if (u is String) {
+        if (u.isEmpty) return u;
+        return u.startsWith('data:') || u.startsWith('http') ? u : 'data:image/png;base64,$u';
+      }
+    }
+    final t = item['text'];
+    if (t is String && (t.startsWith('data:image/') || t.startsWith('https://') || t.startsWith('http://'))) {
+      return t;
+    }
+    return null;
+  }
+
+  static String _partName(Map item) {
+    final n = item['name'] ?? item['filename'];
+    if (n is String && n.isNotEmpty) return n;
+    final sub = item['image_url'] ?? item['video_url'] ?? item['input_document'] ?? item['document'];
+    if (sub is Map) {
+      final f = sub['filename'] ?? sub['name'];
+      if (f is String && f.isNotEmpty) return f;
+    }
+    return '';
+  }
+
+  static String? _partMime(Map item, Map parent) {
+    for (final k in const ['mime', 'mimeType', 'media_type', 'contentType']) {
+      final v = item[k] ?? parent[k];
+      if (v is String && v.isNotEmpty) return v;
+    }
+    final sub = item['input_document'] ?? item['document'];
+    if (sub is Map) {
+      final m = sub['media_type'] ?? sub['mime'] ?? sub['mimeType'];
+      if (m is String && m.isNotEmpty) return m;
+    }
+    return null;
+  }
+
+  static String? _mimeFromDataUrl(String url) {
+    if (!url.startsWith('data:')) return null;
+    final semi = url.indexOf(';');
+    if (semi <= 5) return null;
+    return url.substring(5, semi).toLowerCase();
+  }
+
+  static String? _videoUrlFromPart(Map item) {
+    final raw = item['video_url'] ?? item['video'] ?? item['input_video'];
+    if (raw is String && raw.isNotEmpty) return raw;
+    if (raw is Map) {
+      final u = raw['url'] ?? raw['data'];
+      if (u is String && u.isNotEmpty) return u;
+    }
+    final t = item['text'];
+    if (t is String && t.isNotEmpty && (t.startsWith('data:video/') || t.startsWith('http'))) return t;
+    return null;
+  }
+
+  static String _audioFormatFromMime(String? mime) {
+    final m = (mime ?? '').toLowerCase();
+    if (m.contains('mp4') || m.contains('m4a')) return 'm4a';
+    if (m.contains('mpeg') || m.contains('mp3')) return 'mp3';
+    if (m.contains('wav') || m.contains('wave')) return 'wav';
+    if (m.contains('flac')) return 'flac';
+    if (m.contains('ogg') || m.contains('opus')) return 'ogg';
+    if (m.contains('webm')) return 'webm';
+    return 'wav';
+  }
+
+  static List<ChatPart> _partsFromList(List items) {
+    final parts = <ChatPart>[];
+    for (final item in items) {
+      if (item is Map) {
+        final type = _asString(item['type'], 'text');
+        if (type == 'text') {
+          parts.add(ChatPart('text', _asString(item['text'] ?? item['content'])));
+        } else if (type == 'reasoning' || type == 'thinking') {
+          parts.add(ChatPart('reasoning', _asString(item['text'] ?? item['thinking'])));
+        } else if (type == 'image' || type == 'image_url' || type == 'input_image') {
+          final url = _imageUrlFromPart(item);
+          parts.add(url != null
+              ? ChatPart('image_url', url,
+                  name: _partName(item), mime: _partMime(item, item) ?? _mimeFromDataUrl(url))
+              : ChatPart('image', '[image]'));
+        } else if (type == 'video_url' || type == 'input_video' || type == 'video') {
+          final url = _videoUrlFromPart(item);
+          parts.add(url != null
+              ? ChatPart('video_url', url,
+                  name: _partName(item), mime: _partMime(item, item) ?? _mimeFromDataUrl(url) ?? 'video/mp4')
+              : ChatPart('video_url', '', name: _partName(item), mime: _partMime(item, item) ?? 'video/mp4'));
+        } else if (type == 'input_audio' || type == 'audio') {
+          final raw = item['input_audio'] ?? item['audio'];
+          String? data;
+          String? fmt = _asString(item['format']);
+          if (raw is Map) {
+            data = _asString(raw['data']);
+            if (fmt.isEmpty) fmt = _asString(raw['format']);
+          } else if (raw is String) {
+            data = raw;
+          }
+          if (data == null || data.isEmpty) {
+            // Local archive shape: payload kept in `text`.
+            final t = item['text'];
+            if (t is String && t.isNotEmpty) data = t;
+          }
+          if (data != null && data.isNotEmpty) {
+            var mime = _partMime(item, item);
+            if (data.startsWith('data:')) {
+              mime ??= _mimeFromDataUrl(data);
+              final comma = data.indexOf(',');
+              if (comma > 0) data = data.substring(comma + 1);
+            }
+            parts.add(ChatPart('audio', data,
+                name: _partName(item),
+                mime: mime,
+                format: fmt.isEmpty ? _audioFormatFromMime(mime) : fmt));
+          }
+        } else if (type == 'input_document' || type == 'document' || type == 'file') {
+          final d = item['input_document'] ?? item['document'] ?? item['file'];
+          String data = '';
+          String? mime;
+          String filename = '';
+          if (d is Map) {
+            data = _asString(d['file_data'] ?? d['data'] ?? d['content']);
+            if (data.isEmpty) data = _asString(d['text']);
+            filename = _asString(d['filename'] ?? d['name']);
+            mime = _asString(d['media_type'] ?? d['mime'] ?? d['mimeType'] ?? d['contentType']);
+          } else if (d is String) {
+            data = d;
+          }
+          if (data.isEmpty) data = _asString(item['text']);
+          if (data.isEmpty) continue;
+          final localMime = _partMime(item, item);
+          final m = (mime != null && mime.isNotEmpty) ? mime : (localMime ?? _mimeFromDataUrl(data) ?? 'application/octet-stream');
+          final localName = _partName(item);
+          parts.add(ChatPart('document', data,
+              name: (filename.isNotEmpty ? filename : localName).isEmpty ? null : (filename.isNotEmpty ? filename : localName),
+              mime: m));
+        }
+      } else if (item != null) {
+        parts.add(ChatPart('text', item.toString()));
+      }
+    }
+    return parts;
+  }
 
   static List<ChatPart> parseContent(dynamic content) {
     if (content == null) return [];
@@ -154,18 +321,8 @@ class ChatMessage {
       if (t.startsWith('[') && t.endsWith(']')) {
         try {
           final decoded = jsonDecode(t);
-          if (decoded is List) {
-            final parts = <ChatPart>[];
-            for (final item in decoded) {
-              if (item is Map) {
-                final type = _asString(item['type'], 'text');
-                if (type == 'text' || type == 'reasoning') {
-                  parts.add(ChatPart(type, _asString(item['text'] ?? item['content'])));
-                } else if (type == 'image' || type == 'image_url') {
-                  parts.add(ChatPart('image', '[image]'));
-                }
-              }
-            }
+          if (decoded is List && decoded.any((e) => e is Map)) {
+            final parts = _partsFromList(decoded);
             if (parts.isNotEmpty) return parts;
           }
         } catch (_) {
@@ -175,35 +332,43 @@ class ChatMessage {
       return [ChatPart('text', content)];
     }
     if (content is List) {
-      final parts = <ChatPart>[];
-      for (final item in content) {
-        if (item is Map) {
-          parts.add(ChatPart(_asString(item['type'], 'text'), _asString(item['text'])));
-        } else {
-          parts.add(ChatPart('text', item.toString()));
-        }
-      }
-      return parts;
+      if (!content.any((e) => e is Map)) return [ChatPart('text', content.toString())];
+      return _partsFromList(content);
     }
     return [ChatPart('text', content.toString())];
   }
 
-  factory ChatMessage.fromJson(Map<String, dynamic> j) => ChatMessage(
-        id: _asString(j['id']),
-        role: _asString(j['role'], 'assistant'),
-        parts: parseContent(j['content']),
-        createdAt: DateTime.fromMillisecondsSinceEpoch(_asInt(j['createdAt']) ?? DateTime.now().millisecondsSinceEpoch),
-      );
+  factory ChatMessage.fromJson(Map<String, dynamic> j) {
+    final m = ChatMessage(
+      id: _asString(j['id']),
+      role: _asString(j['role'], 'assistant'),
+      parts: parseContent(j['content']),
+      createdAt: DateTime.fromMillisecondsSinceEpoch(_asInt(j['createdAt']) ?? DateTime.now().millisecondsSinceEpoch),
+    );
+    var att = j['attachments'];
+    if (att is String) {
+      try {
+        att = jsonDecode(att);
+      } catch (_) {
+        att = null;
+      }
+    }
+    if (att is List) {
+      for (final a in att) {
+        if (a is Map) m.attachments.add(Map<String, dynamic>.from(a));
+      }
+    }
+    return m;
+  }
 
   /// Local archive shape (keeps tool cards too, which the Studio sync drops).
   Map<String, dynamic> toLocalJson() => {
         'id': id,
         'role': role,
         'createdAt': createdAt.millisecondsSinceEpoch,
-        'content': [
-          for (final p in parts) {'type': p.type, 'text': p.text}
-        ],
+        'content': [for (final p in parts) _partToLocal(p)],
         'tools': tools,
+        if (attachments.isNotEmpty) 'attachments': [for (final a in attachments) _localAttachment(a)],
         if (statusText != null) 'statusText': statusText,
       };
 
@@ -214,6 +379,11 @@ class ChatMessage {
       parts: parseContent(j['content']),
       createdAt: DateTime.fromMillisecondsSinceEpoch(_asInt(j['createdAt']) ?? DateTime.now().millisecondsSinceEpoch),
     );
+    if (j['attachments'] is List) {
+      for (final a in j['attachments'] as List) {
+        if (a is Map) m.attachments.add(Map<String, dynamic>.from(a));
+      }
+    }
     if (j['tools'] is List) {
       for (final t in j['tools'] as List) {
         if (t is Map) m.tools.add(Map<String, dynamic>.from(t));
@@ -223,16 +393,127 @@ class ChatMessage {
     return m;
   }
 
+  static Map<String, dynamic> _partToLocal(ChatPart p) {
+    final payload = p.isMedia ? _localPayload(p) : p.text;
+    return {
+      'type': p.type,
+      'text': payload,
+      if (p.name != null && p.name!.isNotEmpty) 'name': p.name,
+      if (p.mime != null && p.mime!.isNotEmpty) 'mime': p.mime,
+      if (p.format != null && p.format!.isNotEmpty) 'format': p.format,
+      if (p.type == 'image_url') 'image_url': {'url': payload},
+    };
+  }
+
+  static String _localPayload(ChatPart p) {
+    if (p.type == 'audio') return p.text.length > 250000 ? '' : p.text;
+    if (p.type == 'document' && !p.text.startsWith('data:')) {
+      return p.text.length > 250000 ? '' : p.text;
+    }
+    return _localImageValue(p.text);
+  }
+
+  static Map<String, dynamic> _localAttachment(Map<String, dynamic> a) => {
+        for (final e in a.entries)
+          if (e.key != 'content') e.key: e.value,
+      };
+
+  /// Keeps SharedPreferences payloads bounded: multi-megabyte inline data URLs
+  /// are re-fetched from the server on demand instead of bloating local prefs.
+  static String _localImageValue(String url) =>
+      url.startsWith('data:') && url.length > 250000 ? '' : url;
+
+  /// One multimodal content part for a media part, or null when the payload
+  /// is a placeholder (blanked in the local archive).
+  static List<Map<String, dynamic>> _inferencePartsFor(ChatPart p) {
+    if (p.text.isEmpty) return const [];
+    switch (p.type) {
+      case 'image_url':
+        return [
+          {'type': 'image_url', 'image_url': {'url': p.text}}
+        ];
+      case 'video_url':
+        return [
+          {'type': 'video_url', 'video_url': {'url': p.text}}
+        ];
+      case 'audio':
+        return [
+          {
+            'type': 'input_audio',
+            'input_audio': {
+              'data': p.text,
+              if (p.format != null && p.format!.isNotEmpty) 'format': p.format,
+            },
+            'studio_replay': true,
+          }
+        ];
+      case 'document':
+        final mime = p.mime ?? 'application/octet-stream';
+        if (mime.startsWith('text/') && !p.text.startsWith('data:')) {
+          // Text-like files are inlined so text-only local models can read them.
+          return [
+            {'type': 'text', 'text': '[Attached file: ${p.name ?? 'file'}]\n${p.text}'}
+          ];
+        }
+        return [
+          {
+            'type': 'input_document',
+            'input_document': {
+              'file_data': p.text,
+              'filename': p.name ?? 'document',
+              'media_type': mime,
+            }
+          }
+        ];
+      default:
+        return const [];
+    }
+  }
+
+  /// Content payload for `/api/inference/chat/completions`. Plain string when
+  /// there is no media; multimodal content parts when photos, video, audio or
+  /// documents are attached.
+  dynamic inferenceContent() {
+    final media = mediaParts.where((p) => p.text.isNotEmpty).toList();
+    final txt = text.trim();
+    if (media.isEmpty) return txt;
+    final out = <Map<String, dynamic>>[];
+    if (txt.isNotEmpty) out.add({'type': 'text', 'text': txt});
+    for (final p in media) {
+      out.addAll(_inferencePartsFor(p));
+    }
+    if (out.length == 1 && txt.isNotEmpty) return txt;
+    return out;
+  }
+
+  List<Map<String, dynamic>> toApiMessageList() => [
+        {
+          'role': role,
+          'content': inferenceContent(),
+        }
+      ];
+
+  /// Content parts as the Studio sync endpoint stores them.
+  List<Map<String, dynamic>> syncContentParts() {
+    final out = <Map<String, dynamic>>[];
+    for (final p in parts) {
+      if (p.isMedia) {
+        out.addAll(_inferencePartsFor(p));
+      } else {
+        out.add({'type': p.type, 'text': p.text});
+      }
+    }
+    return out;
+  }
+
   /// The content shape the Studio "sync messages" endpoint expects.
   Map<String, dynamic> toSyncJson(String threadId) => {
         'id': id,
         'threadId': threadId,
         'parentId': null,
         'role': role,
-        'content': jsonEncode(
-          parts.map((p) => {'type': p.type, 'text': p.text}).toList(),
-        ),
-        'attachments': null,
+        'content': jsonEncode(syncContentParts()),
+        'attachments': attachments.isEmpty ? null : attachments,
         'metadata': <String, dynamic>{},
         'createdAt': createdAt.millisecondsSinceEpoch,
       };
@@ -368,6 +649,12 @@ class TrainRun {
   final double durationSeconds;
   final String errorMessage;
   final List<double> lossSparkline;
+  final String displayName;
+  final String outputDir;
+  final bool canResume;
+  final String resumeBlockedReason;
+  final bool artifactsAvailable;
+  final double gpuPeakGb;
 
   TrainRun({
     required this.id,
@@ -383,6 +670,12 @@ class TrainRun {
     required this.durationSeconds,
     required this.errorMessage,
     required this.lossSparkline,
+    this.displayName = '',
+    this.outputDir = '',
+    this.canResume = false,
+    this.resumeBlockedReason = '',
+    this.artifactsAvailable = false,
+    this.gpuPeakGb = 0,
   });
 
   factory TrainRun.fromJson(Map<String, dynamic> j) => TrainRun(
@@ -401,6 +694,12 @@ class TrainRun {
         lossSparkline: (j['loss_sparkline'] is List)
             ? (j['loss_sparkline'] as List).map((e) => _asDouble(e) ?? 0).toList()
             : [],
+        displayName: _asString(j['display_name']),
+        outputDir: _asString(j['output_dir']),
+        canResume: j['can_resume'] == true,
+        resumeBlockedReason: _asString(j['resume_blocked_reason']),
+        artifactsAvailable: j['artifacts_available'] == true,
+        gpuPeakGb: (_asDouble(j['gpu_peak_allocated_bytes']) ?? 0) / (1024 * 1024 * 1024),
       );
 
   bool get isRunning => status == 'running' || status == 'starting' || status == 'queued';
@@ -425,6 +724,9 @@ class TrainStatus {
   final double? elapsedSeconds;
   final double? etaSeconds;
   final String outputDir;
+  final List<String> warnings;
+  final double? loadProgress;
+  final String loadStage;
 
   TrainStatus({
     required this.jobId,
@@ -441,6 +743,9 @@ class TrainStatus {
     this.elapsedSeconds,
     this.etaSeconds,
     required this.outputDir,
+    this.warnings = const [],
+    this.loadProgress,
+    this.loadStage = '',
   });
 
   factory TrainStatus.fromJson(Map<String, dynamic> j) {
@@ -460,6 +765,9 @@ class TrainStatus {
       elapsedSeconds: _asDouble(d['elapsed_seconds']),
       etaSeconds: _asDouble(d['eta_seconds']),
       outputDir: _asString(d['output_dir']),
+      warnings: j['warnings'] is List ? [for (final w in j['warnings'] as List) if (w != null) w.toString()] : const [],
+      loadProgress: _asDouble(d['model_load_progress'] ?? d['download_progress'] ?? d['progress']),
+      loadStage: _asString(d['model_load_stage'] ?? d['stage']),
     );
   }
 
@@ -620,14 +928,30 @@ class DatasetItem {
   final String source;
   final int rows;
 
-  DatasetItem({required this.id, required this.name, required this.source, required this.rows});
+  /// Server filesystem path when this is a local upload (needed by `local_datasets`).
+  final String localPath;
 
-  factory DatasetItem.fromJson(Map<String, dynamic> j) => DatasetItem(
-        id: _asString(j['id'] ?? j['path'] ?? j['name']),
-        name: _asString(j['name'] ?? j['display_name'] ?? j['id']),
-        source: _asString(j['source'] ?? j['path']),
-        rows: _asInt(j['rows']) ?? _asInt(j['num_rows']) ?? _asInt(j['row_count']) ?? 0,
-      );
+  DatasetItem({
+    required this.id,
+    required this.name,
+    required this.source,
+    required this.rows,
+    this.localPath = '',
+  });
+
+  /// The value to send inside `local_datasets` so the server can open the file.
+  String get datasetRef => localPath.isNotEmpty ? localPath : (id.startsWith('ref:') ? id : '');
+
+  factory DatasetItem.fromJson(Map<String, dynamic> j) {
+    final path = _asString(j['path']);
+    return DatasetItem(
+      id: _asString(j['id'] ?? (path.isNotEmpty ? path : null) ?? j['name']),
+      name: _asString(j['label'] ?? j['name'] ?? j['display_name'] ?? j['id'] ?? path),
+      source: _asString(j['source'] ?? path),
+      rows: _asInt(j['rows']) ?? _asInt(j['num_rows']) ?? _asInt(j['row_count']) ?? 0,
+      localPath: path,
+    );
+  }
 }
 
 class ApiKeyItem {

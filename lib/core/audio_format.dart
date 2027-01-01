@@ -7,14 +7,15 @@ import 'dart:typed_data';
 /// ("Failed to set playerItem"), so playback needs a concrete extension.
 String audioExtFor({String? fmt, String? mime, Uint8List? bytes}) {
   // 1) magic bytes are the most reliable
-  if (bytes != null && bytes.length >= 12) {
+  if (bytes != null && bytes.isNotEmpty) {
     String ascii(int o, int n) => String.fromCharCodes(bytes.sublist(o, o + n));
-    if (ascii(0, 4) == 'RIFF' && ascii(8, 4) == 'WAVE') return 'wav';
-    if (ascii(0, 4) == 'fLaC') return 'flac';
-    if (ascii(0, 4) == 'OggS') return 'ogg';
-    if (ascii(4, 4) == 'ftyp') return 'm4a';
-    if (ascii(0, 4) == 'ID3' || (bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0)) return 'mp3';
-    if (bytes[0] == 0x1A && bytes[1] == 0x45 && bytes[2] == 0xDF && bytes[3] == 0xA3) return 'webm';
+    if (bytes.length >= 12 && ascii(0, 4) == 'RIFF' && ascii(8, 4) == 'WAVE') return 'wav';
+    if (bytes.length >= 4 && ascii(0, 4) == 'fLaC') return 'flac';
+    if (bytes.length >= 4 && ascii(0, 4) == 'OggS') return 'ogg';
+    if (bytes.length >= 8 && ascii(4, 4) == 'ftyp') return 'm4a';
+    if (bytes.length >= 3 && ascii(0, 3) == 'ID3') return 'mp3';
+    if (bytes.length >= 2 && bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0) return 'mp3';
+    if (bytes.length >= 4 && bytes[0] == 0x1A && bytes[1] == 0x45 && bytes[2] == 0xDF && bytes[3] == 0xA3) return 'webm';
   }
   // 2) explicit format name (speech response_format)
   final f = (fmt ?? '').toLowerCase().split('/').last.trim();
@@ -57,8 +58,9 @@ String audioMimeForExt(String ext) {
     case 'flac':
       return 'audio/flac';
     case 'ogg':
-    case 'opus':
       return 'audio/ogg';
+    case 'opus':
+      return 'audio/opus';
     case 'm4a':
       return 'audio/mp4';
     case 'aac':

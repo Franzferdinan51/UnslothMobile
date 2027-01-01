@@ -76,7 +76,8 @@ class GlassSurface extends StatelessWidget {
     final top = Colors.white.withValues(alpha: dark ? 0.17 : 0.62);
     final bottom = Colors.white.withValues(alpha: dark ? 0.025 : 0.18);
 
-    final glass = ClipRRect(
+    final glass = RepaintBoundary(
+      child: ClipRRect(
       borderRadius: r,
       child: BackdropFilter(
         filter: ImageFilter.blur(sigmaX: blur, sigmaY: blur),
@@ -133,6 +134,7 @@ class GlassSurface extends StatelessWidget {
           ],
         ),
       ),
+      ),
     );
 
     final shadowed = DecoratedBox(
@@ -179,10 +181,11 @@ class AmbientBackdrop extends StatelessWidget {
     if (!isGlassPlatform) return child;
     final scheme = Theme.of(context).colorScheme;
     final dark = Theme.of(context).brightness == Brightness.dark;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        DecoratedBox(
+    final backdrop = RepaintBoundary(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          DecoratedBox(
           decoration: BoxDecoration(
             color: scheme.surface,
             gradient: LinearGradient(
@@ -205,13 +208,17 @@ class AmbientBackdrop extends StatelessWidget {
           right: -150,
           child: _Blob(color: scheme.secondary.withValues(alpha: dark ? 0.30 : 0.18), size: 360),
         ),
-        Positioned(
-          bottom: -170,
-          left: -70,
-          child: _Blob(color: scheme.primary.withValues(alpha: dark ? 0.20 : 0.13), size: 340),
-        ),
-        child,
-      ],
+          Positioned(
+            bottom: -170,
+            left: -70,
+            child: _Blob(color: scheme.primary.withValues(alpha: dark ? 0.20 : 0.13), size: 340),
+          ),
+        ],
+      ),
+    );
+    return Stack(
+      fit: StackFit.expand,
+      children: [backdrop, child],
     );
   }
 }

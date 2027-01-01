@@ -1,4 +1,9 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 
 import '../core/api_client.dart';
@@ -44,15 +49,74 @@ extension KnowledgeApi on StudioApi {
 
   Future<List<Map<String, dynamic>>> searchKnowledgeBase(
     String query,
-    String kbId, {
+    String? kbId, {
     int topK = 10,
+    double? minScore,
   }) async {
-    final j = await post('/api/rag/search', {
-      'query': query,
-      'kb_id': kbId,
-      'top_k': topK,
-    });
+    final body = <String, dynamic>{'query': query, 'top_k': topK};
+    if (kbId != null && kbId.isNotEmpty) body['kb_id'] = kbId;
+    if (minScore != null) body['min_score'] = minScore;
+    final j = await post('/api/rag/search', body);
     return _mapList(j, const ['results', 'hits', 'items', 'data']);
+  }
+
+  /// Upload a document file to a knowledge base (multipart). Returns the
+  /// server response map, which may carry a `job_id` for indexing.
+  Future<Map<String, dynamic>> uploadDocument(
+    String kbId,
+    String filename,
+    List<int> bytes, {
+    bool ocr = false,
+    bool caption = false,
+  }) async {
+    final req = http.MultipartRequest(
+      'POST',
+      Uri.parse('$baseUrl/api/rag/knowledge-bases/$kbId/documents'),
+    );
+    req.headers['Authorization'] = 'Bearer $token';
+    req.files.add(http.MultipartFile.fromBytes('file', bytes, filename: filename));
+    req.fields['ocr'] = '$ocr';
+    req.fields['caption'] = '$caption';
+    final streamed = await req.send().timeout(const Duration(minutes: 5));
+    final body = await streamed.stream.bytesToString();
+    if (streamed.statusCode < 200 || streamed.statusCode >= 300) {
+      throw StudioApiException(_errorMessage(body, streamed.statusCode), status: streamed.statusCode);
+    }
+    if (body.isEmpty) return <String, dynamic>{};
+    final decoded = _tryDecodeJson(body);
+    return decoded is Map ? Map<String, dynamic>.from(decoded) : <String, dynamic>{};
+  }
+
+  Future<void> retryDocument(String documentId, {bool? ocr, bool? caption}) async {
+    final body = <String, dynamic>{};
+    if (ocr != null) body['ocr'] = ocr;
+    if (caption != null) body['caption'] = caption;
+    await post('/api/rag/documents/$documentId/retry', body);
+  }
+
+  Future<Map<String, dynamic>> fetchJob(String jobId) async {
+    final j = await get('/api/rag/jobs/$jobId');
+    if (j is Map) return Map<String, dynamic>.from(j);
+    throw StudioApiException('Unexpected job response from server');
+  }
+
+  static String _errorMessage(String body, int status) {
+    final decoded = _tryDecodeJson(body);
+    if (decoded is Map) {
+      for (final k in ['detail', 'message', 'error']) {
+        final v = decoded[k];
+        if (v != null && v.toString().isNotEmpty) return v.toString();
+      }
+    }
+    return 'Server returned $status';
+  }
+
+  static dynamic _tryDecodeJson(String body) {
+    try {
+      return jsonDecode(body);
+    } catch (_) {
+      return null;
+    }
   }
 }
 
@@ -136,6 +200,16 @@ class _KnowledgePageState extends State<KnowledgePage> {
     }
   }
 
+  Future<void> _testRetrieval() async {
+    final api = context.read<AppState>().api;
+    if (api == null) return;
+    await showStudioSheet<void>(
+      scroll: true,
+      context: context,
+      builder: (_) => _TestRetrievalSheet(bases: _bases),
+    );
+  }
+
   Future<void> _create() async {
     final result = await showStudioSheet<Map<String, dynamic>>(
       context: context,
@@ -165,7 +239,8 @@ class _KnowledgePageState extends State<KnowledgePage> {
     );
     if (ok != true) return;
     if (!mounted) return;
-    final api = context.read<AppState>().api!;
+    final api = context.read<AppState>().api;
+    if (api == null) return;
     try {
       await api.deleteKnowledgeBase(id);
       if (!mounted) return;
@@ -193,6 +268,11 @@ class _KnowledgePageState extends State<KnowledgePage> {
       appBar: AppBar(
         title: const Text('Knowledge'),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.search_rounded),
+            tooltip: 'Test retrieval',
+            onPressed: _testRetrieval,
+          ),
           IconButton(
             icon: const Icon(Icons.add_rounded),
             tooltip: 'New knowledge base',
@@ -314,7 +394,10 @@ class _KbDetailPageState extends State<_KbDetailPage> {
   bool _loading = true;
   bool _searching = false;
   bool _searched = false;
+  bool _uploading = false;
   String? _error;
+  String? _searchError;
+  Timer? _jobPoll;
   final _queryController = TextEditingController();
 
   String get _kbId => _str(widget.kb, const ['id', 'kb_id', 'kbId']);
@@ -327,6 +410,7 @@ class _KbDetailPageState extends State<_KbDetailPage> {
 
   @override
   void dispose() {
+    _jobPoll?.cancel();
     _queryController.dispose();
     super.dispose();
   }
@@ -361,14 +445,17 @@ class _KbDetailPageState extends State<_KbDetailPage> {
   Future<void> _search() async {
     final q = _queryController.text.trim();
     if (q.isEmpty || _kbId.isEmpty) return;
+    final api = context.read<AppState>().api;
+    if (api == null) return;
     FocusScope.of(context).unfocus();
     setState(() {
       _searching = true;
       _searched = true;
       _results = [];
+      _searchError = null;
     });
     try {
-      final hits = await context.read<AppState>().api!.searchKnowledgeBase(q, _kbId);
+      final hits = await api.searchKnowledgeBase(q, _kbId);
       if (!mounted) return;
       setState(() {
         _results = hits;
@@ -378,8 +465,79 @@ class _KbDetailPageState extends State<_KbDetailPage> {
       if (!mounted) return;
       setState(() {
         _searching = false;
-        _error = e is StudioApiException ? e.message : 'Search failed: $e';
+        _searchError = e is StudioApiException ? e.message : 'Search failed: $e';
       });
+    }
+  }
+
+  Future<void> _upload() async {
+    final api = context.read<AppState>().api;
+    if (api == null || _kbId.isEmpty || _uploading) return;
+    final file = await FilePicker.pickFile(
+      type: FileType.custom,
+      allowedExtensions: ['pdf', 'txt', 'md', 'csv', 'json', 'html', 'htm', 'docx', 'png', 'jpg', 'jpeg', 'webp'],
+    );
+    if (file == null || !mounted) return;
+    final bytes = await file.readAsBytes();
+    if (!mounted) return;
+    if (bytes.isEmpty) {
+      toast(context, 'Could not read the selected file');
+      return;
+    }
+    setState(() => _uploading = true);
+    try {
+      final resp = await api.uploadDocument(_kbId, file.name, bytes);
+      if (!mounted) return;
+      toast(context, 'Document uploaded — indexing…');
+      await _refresh();
+      final jobId = _str(resp, const ['job_id', 'jobId', 'id']);
+      if (jobId.isNotEmpty) _pollJob(jobId);
+    } catch (e) {
+      if (!mounted) return;
+      toast(context, e is StudioApiException ? e.message : 'Upload failed: $e');
+    } finally {
+      if (mounted) setState(() => _uploading = false);
+    }
+  }
+
+  /// Poll an indexing job until it reaches a terminal state, then refresh
+  /// the document list. Stops on dispose (timer cancelled) and on any
+  /// terminal status or fetch error.
+  void _pollJob(String jobId) {
+    _jobPoll?.cancel();
+    _jobPoll = Timer.periodic(const Duration(seconds: 2), (_) async {
+      final api = context.read<AppState>().api;
+      if (api == null || !mounted) {
+        _jobPoll?.cancel();
+        return;
+      }
+      try {
+        final job = await api.fetchJob(jobId);
+        if (!mounted) return;
+        final status = _str(job, const ['status', 'state']).toLowerCase();
+        if (const ['done', 'completed', 'complete', 'success', 'succeeded', 'failed', 'error', 'cancelled', 'canceled'].contains(status)) {
+          _jobPoll?.cancel();
+          await _refresh();
+        }
+      } catch (_) {
+        _jobPoll?.cancel();
+      }
+    });
+  }
+
+  Future<void> _retryDocument(Map<String, dynamic> doc) async {
+    final api = context.read<AppState>().api;
+    if (api == null) return;
+    final id = _str(doc, const ['id', 'document_id', 'documentId']);
+    if (id.isEmpty) return;
+    try {
+      await api.retryDocument(id);
+      if (!mounted) return;
+      toast(context, 'Re-indexing started');
+      await _refresh();
+    } catch (e) {
+      if (!mounted) return;
+      toast(context, e is StudioApiException ? e.message : 'Retry failed: $e');
     }
   }
 
@@ -400,7 +558,8 @@ class _KbDetailPageState extends State<_KbDetailPage> {
     );
     if (ok != true) return;
     if (!mounted) return;
-    final api = context.read<AppState>().api!;
+    final api = context.read<AppState>().api;
+    if (api == null) return;
     try {
       await api.deleteDocument(id);
       if (!mounted) return;
@@ -465,6 +624,11 @@ class _KbDetailPageState extends State<_KbDetailPage> {
                           padding: EdgeInsets.symmetric(vertical: 28),
                           child: Center(child: CircularProgressIndicator()),
                         )
+                      else if (_searchError != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 12),
+                          child: ErrorBox(_searchError!, onRetry: _search),
+                        )
                       else if (_searched)
                         _buildResults(scheme)
                       else
@@ -475,18 +639,33 @@ class _KbDetailPageState extends State<_KbDetailPage> {
                             style: TextStyle(fontSize: 11.5, color: scheme.onSurface.withValues(alpha: 0.5)),
                           ),
                         ),
-                      const SectionHeader('Documents'),
+                      Row(
+                        children: [
+                          const Expanded(child: SectionHeader('Documents')),
+                          OutlinedButton.icon(
+                            onPressed: _uploading ? null : _upload,
+                            icon: _uploading
+                                ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                                : const Icon(Icons.upload_rounded, size: 16),
+                            label: const Text('Upload'),
+                          ),
+                        ],
+                      ),
                       if (_documents.isEmpty)
                         const EmptyState(
                           icon: Icons.description_outlined,
                           title: 'No documents yet',
-                          message: 'Documents added on the server will appear here.',
+                          message: 'Upload documents to index them for search.',
                         )
                       else
                         for (final doc in _documents)
                           Padding(
                             padding: const EdgeInsets.only(bottom: 8),
-                            child: _DocumentCard(doc: doc, onDelete: () => _deleteDocument(doc)),
+                            child: _DocumentCard(
+                              doc: doc,
+                              onDelete: () => _deleteDocument(doc),
+                              onRetry: () => _retryDocument(doc),
+                            ),
                           ),
                     ],
                   ),
@@ -524,7 +703,7 @@ class _KbDetailPageState extends State<_KbDetailPage> {
                       ),
                       if (_num(r, const ['score', 'relevance', 'similarity']) != null)
                         StatusPill(
-                          label: '${(_num(r, const ['score', 'relevance', 'similarity'])! * 100).toStringAsFixed(1)}%',
+                          label: _scoreLabel(_num(r, const ['score', 'relevance', 'similarity'])!),
                           color: scheme.primary,
                         ),
                     ],
@@ -543,11 +722,24 @@ class _KbDetailPageState extends State<_KbDetailPage> {
   }
 }
 
+/// Scores arrive as 0..1 fractions on this server; values above 1 are
+/// shown raw instead of being multiplied into a >100% label.
+String _scoreLabel(num score) {
+  if (score <= 1) return '${(score * 100).toStringAsFixed(1)}%';
+  return score.toStringAsFixed(2);
+}
+
+bool _needsRetry(String status) {
+  final s = status.toLowerCase();
+  return s.contains('error') || s.contains('fail') || s.contains('pending') || s.contains('queued') || s.contains('processing');
+}
+
 class _DocumentCard extends StatelessWidget {
   final Map<String, dynamic> doc;
   final VoidCallback onDelete;
+  final VoidCallback onRetry;
 
-  const _DocumentCard({required this.doc, required this.onDelete});
+  const _DocumentCard({required this.doc, required this.onDelete, required this.onRetry});
 
   @override
   Widget build(BuildContext context) {
@@ -593,6 +785,12 @@ class _DocumentCard extends StatelessWidget {
               ],
             ),
           ),
+          if (_needsRetry(status))
+            IconButton(
+              icon: const Icon(Icons.refresh_rounded, size: 20),
+              tooltip: 'Retry indexing',
+              onPressed: onRetry,
+            ),
           IconButton(
             icon: const Icon(Icons.delete_outline_rounded, size: 20),
             tooltip: 'Delete document',
@@ -635,7 +833,9 @@ class _CreateKbSheetState extends State<_CreateKbSheet> {
       _error = null;
     });
     try {
-      final created = await context.read<AppState>().api!.createKnowledgeBase(
+      final api = context.read<AppState>().api;
+      if (api == null) throw Exception('Not connected');
+      final created = await api.createKnowledgeBase(
             name,
             _descController.text.trim().isEmpty ? null : _descController.text,
           );
@@ -687,6 +887,166 @@ class _CreateKbSheetState extends State<_CreateKbSheet> {
                   : const Text('Create'),
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Retrieval test: pick a knowledge base (or all), enter a query, and show
+/// the scored chunks returned by POST /api/rag/search.
+class _TestRetrievalSheet extends StatefulWidget {
+  final List<Map<String, dynamic>> bases;
+  const _TestRetrievalSheet({required this.bases});
+
+  @override
+  State<_TestRetrievalSheet> createState() => _TestRetrievalSheetState();
+}
+
+class _TestRetrievalSheetState extends State<_TestRetrievalSheet> {
+  final _queryController = TextEditingController();
+  String? _selectedKbId;
+  bool _searching = false;
+  bool _searched = false;
+  String? _error;
+  List<Map<String, dynamic>> _results = [];
+
+  @override
+  void dispose() {
+    _queryController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _run() async {
+    final q = _queryController.text.trim();
+    if (q.isEmpty || _searching) return;
+    final api = context.read<AppState>().api;
+    if (api == null) return;
+    setState(() {
+      _searching = true;
+      _searched = true;
+      _results = [];
+      _error = null;
+    });
+    try {
+      final hits = await api.searchKnowledgeBase(q, _selectedKbId);
+      if (!mounted) return;
+      setState(() {
+        _results = hits;
+        _searching = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _searching = false;
+        _error = e is StudioApiException ? e.message : 'Search failed: $e';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colors;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 0, 18, 24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Test retrieval', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 4),
+          Text(
+            'Run a query against the server and inspect the chunks it returns.',
+            style: TextStyle(fontSize: 12, color: scheme.onSurface.withValues(alpha: 0.55)),
+          ),
+          const SizedBox(height: 14),
+          DropdownButtonFormField<String?>(
+            initialValue: _selectedKbId,
+            decoration: const InputDecoration(labelText: 'Knowledge base'),
+            items: [
+              const DropdownMenuItem<String?>(value: null, child: Text('All knowledge bases')),
+              for (final kb in widget.bases)
+                DropdownMenuItem<String?>(
+                  value: _str(kb, const ['id', 'kb_id', 'kbId']),
+                  child: Text(_str(kb, const ['name', 'title'], 'Untitled'), maxLines: 1, overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            onChanged: (v) => setState(() => _selectedKbId = v),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _queryController,
+            textInputAction: TextInputAction.search,
+            onSubmitted: (_) => _run(),
+            decoration: const InputDecoration(labelText: 'Query', hintText: 'e.g. what nutrients in week 3?'),
+          ),
+          const SizedBox(height: 14),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: _searching ? null : _run,
+              icon: _searching
+                  ? const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.search_rounded, size: 18),
+              label: const Text('Run query'),
+            ),
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 12),
+            ErrorBox(_error!),
+          ],
+          if (_searching)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 24),
+              child: Center(child: CircularProgressIndicator()),
+            )
+          else if (_searched && _results.isEmpty)
+            const Padding(
+              padding: EdgeInsets.only(top: 16),
+              child: EmptyState(icon: Icons.search_off_rounded, title: 'No matches', message: 'Try different words, or another knowledge base.'),
+            )
+          else if (_searched)
+            ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.4),
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  for (final r in _results)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 10),
+                      child: StudioCard(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    _str(r, const ['document_name', 'name', 'title', 'filename', 'file_name'], 'Snippet'),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                                  ),
+                                ),
+                                if (_num(r, const ['score', 'relevance', 'similarity']) != null)
+                                  StatusPill(
+                                    label: _scoreLabel(_num(r, const ['score', 'relevance', 'similarity'])!),
+                                    color: scheme.primary,
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              _str(r, const ['text', 'content', 'snippet', 'chunk_text', 'chunk', 'body']),
+                              style: TextStyle(fontSize: 13, height: 1.4, color: scheme.onSurface.withValues(alpha: 0.8)),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
         ],
       ),
     );

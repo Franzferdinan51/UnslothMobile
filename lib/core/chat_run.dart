@@ -8,7 +8,9 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'api_client.dart';
 import 'app_state.dart';
 import 'chat_options.dart';
+import 'follow_up_queue.dart';
 import 'models.dart';
+import 'reply_notifier.dart';
 import 'system_prompt.dart';
 
 /// One live model turn for a chat thread.
@@ -40,6 +42,10 @@ class ChatRun extends ChangeNotifier with WidgetsBindingObserver {
 
   bool sending = false;
   bool stopRequested = false;
+
+  /// True once the user pressed Stop on this run (so a waiting queue must not
+  /// auto-start the next message).
+  bool userStopped = false;
   bool resumePending = false;
   bool pausedNote = false;
   String? error;
@@ -491,6 +497,7 @@ class ChatRun extends ChangeNotifier with WidgetsBindingObserver {
   void stop() {
     if (!alive) return;
     stopRequested = true;
+    userStopped = true;
     resumePending = false;
     pausedNote = false;
     final id = _cancelId;
@@ -508,6 +515,35 @@ class ChatRun extends ChangeNotifier with WidgetsBindingObserver {
 /// Owns every live [ChatRun] for the app. Lives on [AppState] so runs survive
 /// page navigation and the chat list can show what is working.
 class ChatRuns extends ChangeNotifier {
+  ChatRuns({this.queue, this.alerts}) {
+    alerts?.addListener(_onAlertsChanged);
+    _wasForeground = alerts?.foreground ?? true;
+  }
+
+  /// The per-chat follow-up queues. When a run ends on its own, the next
+  /// queued message is sent automatically — even if the chat page is closed.
+  final FollowUpQueue? queue;
+
+  /// Reply alerts (background "reply ready" + ongoing "generating" notices).
+  final ReplyAlerts? alerts;
+  bool _wasForeground = true;
+
+  /// The app went to the background while a reply is streaming → put up the
+  /// ongoing notice; came back → drop it.
+  void _onAlertsChanged() {
+    final a = alerts;
+    if (a == null) return;
+    final fg = a.foreground;
+    if (fg == _wasForeground) return;
+    _wasForeground = fg;
+    if (fg) {
+      a.clearRunning();
+      return;
+    }
+    final live = activeRuns;
+    if (live.isNotEmpty) a.runStarted(live.first.id, live.first.thread.title);
+  }
+
   final Map<String, ChatRun> _runs = {};
   final Map<String, String> _lastError = {};
 
@@ -556,6 +592,7 @@ class ChatRuns extends ChangeNotifier {
     );
     _runs[thread.id] = run;
     run.addListener(() => _onRun(run));
+    alerts?.runStarted(thread.id, thread.title);
     notifyListeners();
     unawaited(run.start());
     return run;
@@ -565,9 +602,59 @@ class ChatRuns extends ChangeNotifier {
     if (!run.alive) {
       final err = run.error;
       if (err != null && err.trim().isNotEmpty) _lastError[run.id] = err;
-      if (identical(_runs[run.id], run)) _runs.remove(run.id);
+      final wasCurrent = identical(_runs[run.id], run);
+      if (wasCurrent) _runs.remove(run.id);
+      notifyListeners();
+      var continued = false;
+      if (wasCurrent) continued = _advance(run);
+      if (wasCurrent && !continued) {
+        alerts?.runFinished(
+          threadId: run.id,
+          title: run.thread.title,
+          preview: run.assistant.text,
+          failed: err != null && err.trim().isNotEmpty,
+          stopped: run.userStopped,
+        );
+      }
+      return;
     }
     notifyListeners();
+  }
+
+  /// Sends the next queued follow-up for this chat after a clean finish.
+  /// A stopped, failed or paused run leaves the queue waiting for the user.
+  /// Returns true when another run was started.
+  bool _advance(ChatRun run) {
+    final q = queue;
+    if (q == null) return false;
+    if (run.error != null || run.userStopped || run.resumePending) return false;
+    if (_runs.containsKey(run.id)) return false;
+    final next = q.takeFirst(run.id);
+    if (next == null) return false;
+    final parts = next.parts.isNotEmpty ? next.parts : [ChatPart('text', next.text)];
+    final msgs = run.messages;
+    final now = DateTime.now().microsecondsSinceEpoch;
+    msgs.add(ChatMessage(
+      id: 'u$now',
+      role: 'user',
+      parts: parts,
+      attachments: next.attachments,
+    ));
+    final assistant =
+        ChatMessage(id: 'a${now + 1}', role: 'assistant', parts: [], streaming: true);
+    msgs.add(assistant);
+    unawaited(run.app.chatStore.save(run.thread, msgs).catchError((_) {}));
+    start(
+      app: run.app,
+      api: run.api,
+      thread: run.thread,
+      messages: msgs,
+      opts: run.opts,
+      assistant: assistant,
+      active: run.active,
+      external: run.external,
+    );
+    return true;
   }
 
   void stop(String threadId) => _runs[threadId]?.stop();

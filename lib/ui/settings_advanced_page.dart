@@ -33,6 +33,8 @@ extension _SettingsApi on StudioApi {
   Future<Map<String, dynamic>> lanAccess() => _asMap(get('/api/settings/lan-access'));
   Future<Map<String, dynamic>> remoteAccess() => _asMap(get('/api/settings/remote-access'));
   Future<Map<String, dynamic>> backupSettings() => _asMap(get('/api/backup/settings'));
+  Future<Map<String, dynamic>> chatPreferences() => _asMap(get('/api/settings/chat-preferences'));
+  Future<Map<String, dynamic>> chatMemory() => _asMap(get('/api/settings/chat-memory'));
 }
 
 class _SettingsAdvancedPageState extends State<SettingsAdvancedPage> {
@@ -83,6 +85,8 @@ class _SettingsAdvancedPageState extends State<SettingsAdvancedPage> {
       _fetch('lan', (a) => a.lanAccess()),
       _fetch('remote', (a) => a.remoteAccess()),
       _fetch('backup', (a) => a.backupSettings()),
+      _fetch('chatPreferences', (a) => a.chatPreferences()),
+      _fetch('chatMemory', (a) => a.chatMemory()),
     ]);
     if (!mounted) return;
     setState(() => _loading = false);
@@ -273,6 +277,7 @@ class _SettingsAdvancedPageState extends State<SettingsAdvancedPage> {
                 keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
                 children: [
                   _webSearchSection(),
+                  _chatSection(),
                   _limitsSection(),
                   _networkSection(),
                   _backupSection(),
@@ -445,6 +450,165 @@ class _SettingsAdvancedPageState extends State<SettingsAdvancedPage> {
       (a) => a.webSearch(),
       (a) => a.put('/api/settings/web-search', payload),
       'Web search settings saved',
+    );
+  }
+
+  // --- Chat ------------------------------------------------------------------
+
+  Widget _chatSection() {
+    final prefs = _data['chatPreferences'];
+    final mem = _data['chatMemory'];
+    if (_unavailable.contains('chatPreferences') && _unavailable.contains('chatMemory')) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SectionHeader('Chat'),
+          _unavailableCard('Chat settings', Icons.chat_rounded, key: 'chatPreferences'),
+        ],
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SectionHeader('Chat'),
+        if (prefs != null)
+          StudioCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Text('Model disclaimer', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                    const Spacer(),
+                    Switch(
+                      value: _bool(prefs['show_model_disclaimer']),
+                      onChanged: (v) => _toggleChatPreference(v),
+                    ),
+                  ],
+                ),
+                Text(
+                  'Show the model disclaimer in chat.',
+                  style: TextStyle(fontSize: 12, color: context.colors.onSurface.withValues(alpha: 0.55)),
+                ),
+              ],
+            ),
+          ),
+        if (mem != null) ...[
+          const SizedBox(height: 10),
+          StudioCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Text('Chat memory', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                    const Spacer(),
+                    StatusPill(
+                      label: _bool(mem['enabled']) ? 'Enabled' : 'Disabled',
+                      color: _bool(mem['enabled']) ? StudioColors.success : StudioColors.warning,
+                    ),
+                    const SizedBox(width: 8),
+                    TextButton.icon(
+                      onPressed: _editChatMemory,
+                      icon: const Icon(Icons.edit_rounded, size: 16),
+                      label: const Text('Edit'),
+                    ),
+                  ],
+                ),
+                if (_str(mem['text'], '').isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(
+                      _str(mem['text']),
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12.5, height: 1.4, color: context.colors.onSurface.withValues(alpha: 0.7)),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Future<void> _toggleChatPreference(bool value) async {
+    final api = _api;
+    if (api == null) return;
+    try {
+      await api.put('/api/settings/chat-preferences', {'show_model_disclaimer': value});
+      await _refresh('chatPreferences', (a) => a.chatPreferences());
+      if (mounted) toast(context, 'Chat preference saved');
+    } on StudioApiException catch (e) {
+      if (mounted) toast(context, e.message);
+    } catch (e) {
+      if (mounted) toast(context, 'Save failed: $e');
+    }
+  }
+
+  Future<void> _editChatMemory() async {
+    final d = _data['chatMemory'];
+    if (d == null) return;
+    var enabled = _bool(d['enabled']);
+    final textCtrl = TextEditingController(text: _str(d['text'], ''));
+    final baseCtrl = TextEditingController(text: _str(d['base_text'], ''));
+    final payload = await showStudioSheet<Map<String, dynamic>>(
+      scroll: true,
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Chat memory', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Enabled'),
+                value: enabled,
+                onChanged: (v) => setSheetState(() => enabled = v),
+              ),
+              TextField(
+                controller: textCtrl,
+                maxLines: 4,
+                decoration: const InputDecoration(labelText: 'Memory text'),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: baseCtrl,
+                maxLines: 4,
+                decoration: const InputDecoration(labelText: 'Base text'),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+                  const Spacer(),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(ctx, {
+                      'enabled': enabled,
+                      'text': textCtrl.text,
+                      'base_text': baseCtrl.text,
+                    }),
+                    child: const Text('Save'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    textCtrl.dispose();
+    baseCtrl.dispose();
+    if (payload == null || !mounted) return;
+    await _putAndRefresh(
+      'chatMemory',
+      (a) => a.chatMemory(),
+      (a) => a.put('/api/settings/chat-memory', payload),
+      'Chat memory saved',
     );
   }
 
@@ -631,6 +795,9 @@ class _SettingsAdvancedPageState extends State<SettingsAdvancedPage> {
                         'tokens': tokens,
                         'local_tokens': local,
                         'cloud_tokens': cloud,
+                        // Preserve the server's time zone on edit; the PUT
+                        // schema accepts it, and omitting it could reset it.
+                        if (d['time_zone'] != null) 'time_zone': d['time_zone'],
                       });
                     },
                     child: const Text('Save'),

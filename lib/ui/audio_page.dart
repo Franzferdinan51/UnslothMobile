@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:audioplayers/audioplayers.dart';
@@ -10,9 +11,14 @@ import 'package:provider/provider.dart';
 
 import '../core/api_client.dart';
 import '../core/app_state.dart';
+import '../services/create_prompt_store.dart';
 import '../core/audio_format.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
+import 'create_actions.dart';
+import 'create_prompt_sheets.dart';
+import 'create_widgets.dart';
+import 'media_save.dart';
 
 /// The Audio section, mirroring Studio's Audio page:
 /// Speech · Voices · Music · Sounds · Change voice · Edit words ·
@@ -47,7 +53,9 @@ const _kLabel = TextStyle(fontSize: 13, fontWeight: FontWeight.w600);
 const _kHint = TextStyle(fontSize: 12.5);
 
 class _AudioPageState extends State<AudioPage> with AutomaticKeepAliveClientMixin {
+  final _promptStore = CreatePromptStore();
   final _player = AudioPlayer();
+  final List<StreamSubscription<dynamic>> _playerSubs = [];
 
   // Playback / now-playing bar.
   String? _nowKey;
@@ -59,6 +67,7 @@ class _AudioPageState extends State<AudioPage> with AutomaticKeepAliveClientMixi
 
   String _tab = 'speech';
   bool _loading = false;
+  String? _loadError;
   bool _uploadBusy = false;
   List<Map<String, dynamic>> _voices = [];
   List<String> _formats = const ['wav', 'mp3', 'flac', 'opus', 'aac'];
@@ -148,16 +157,17 @@ class _AudioPageState extends State<AudioPage> with AutomaticKeepAliveClientMixi
   @override
   void initState() {
     super.initState();
-    _player.onPlayerStateChanged.listen((s) {
+    CreateActions.instance.promptFill.addListener(_onPromptFill);
+    _playerSubs.add(_player.onPlayerStateChanged.listen((s) {
       if (mounted) setState(() => _playing = s == PlayerState.playing);
-    });
-    _player.onPositionChanged.listen((p) {
+    }));
+    _playerSubs.add(_player.onPositionChanged.listen((p) {
       if (mounted) setState(() => _pos = p);
-    });
-    _player.onDurationChanged.listen((d) {
+    }));
+    _playerSubs.add(_player.onDurationChanged.listen((d) {
       if (mounted) setState(() => _dur = d);
-    });
-    _player.onPlayerComplete.listen((_) {
+    }));
+    _playerSubs.add(_player.onPlayerComplete.listen((_) {
       if (!mounted) return;
       setState(() {
         _playing = false;
@@ -165,12 +175,28 @@ class _AudioPageState extends State<AudioPage> with AutomaticKeepAliveClientMixi
         _pos = Duration.zero;
         _dur = Duration.zero;
       });
-    });
+    }));
     _load();
+  }
+
+  void _onPromptFill() {
+    final h = CreateActions.instance.promptFill.value;
+    if (h == null || h.kind != 'audio' || !mounted) return;
+    setState(() {
+      final controller = _tab == 'music' ? _musicPrompt : (_tab == 'sounds' ? _sfxPrompt : _speechText);
+      if (_tab != 'music' && _tab != 'sounds') _tab = 'speech';
+      controller.text = h.text;
+      controller.selection = TextSelection.collapsed(offset: h.text.length);
+    });
   }
 
   @override
   void dispose() {
+    CreateActions.instance.promptFill.removeListener(_onPromptFill);
+    for (final sub in _playerSubs) {
+      sub.cancel();
+    }
+    _playerSubs.clear();
     _player.dispose();
     _speechText.dispose();
     _speechLang.dispose();
@@ -189,11 +215,16 @@ class _AudioPageState extends State<AudioPage> with AutomaticKeepAliveClientMixi
   Future<void> _load() async {
     final api = _api;
     if (api == null) return;
-    setState(() => _loading = true);
+    setState(() {
+      _loading = true;
+      _loadError = null;
+    });
+    String? firstError;
     try {
       _voices = await api.audioVoices();
-    } catch (_) {
+    } catch (e) {
       _voices = [];
+      firstError ??= e is StudioApiException ? e.message : '$e';
     }
     try {
       final f = await api.audioFormats();
@@ -215,7 +246,9 @@ class _AudioPageState extends State<AudioPage> with AutomaticKeepAliveClientMixi
     } catch (_) {}
     try {
       _gallery = await api.audioGallery(limit: 40);
-    } catch (_) {}
+    } catch (e) {
+      firstError ??= e is StudioApiException ? e.message : '$e';
+    }
     if (!mounted) return;
     if (!_formats.contains(_format) && _formats.isNotEmpty) _format = _formats.first;
     final sttModels = _sttModels;
@@ -226,7 +259,10 @@ class _AudioPageState extends State<AudioPage> with AutomaticKeepAliveClientMixi
     final musicModels = _modelsFor('music');
     _musicModel ??= musicModels.isNotEmpty ? musicModels.first['id'].toString() : null;
     if (_convVoiceId == null && _voices.isNotEmpty) _convVoiceId = _voices.first['id']?.toString();
-    setState(() => _loading = false);
+    setState(() {
+      _loading = false;
+      _loadError = firstError;
+    });
   }
 
   Future<void> _reloadGallery() async {
@@ -369,6 +405,8 @@ class _AudioPageState extends State<AudioPage> with AutomaticKeepAliveClientMixi
   // ---------------------------------------------------------------------------
 
   Future<void> _speak() async {
+    final sp = _speechText.text.trim();
+    if (sp.isNotEmpty) unawaited(_promptStore.recordPrompt('audio', sp));
     final api = _api;
     if (api == null || _speechBusy) return;
     final text = _speechText.text.trim();
@@ -705,6 +743,10 @@ class _AudioPageState extends State<AudioPage> with AutomaticKeepAliveClientMixi
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
             children: [
               _subtabs(),
+              if (_loadError != null) ...[
+                const SizedBox(height: 12),
+                ErrorBox(_loadError!, onRetry: _load),
+              ],
               if (_loading) ...[
                 const SizedBox(height: 14),
                 const Center(child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.5))),
@@ -759,22 +801,15 @@ class _AudioPageState extends State<AudioPage> with AutomaticKeepAliveClientMixi
   }
 
   Widget _subtabs() {
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(
-        children: [
-          for (final t in _tabs)
-            Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: ChoiceChip(
-                avatar: Icon(t.icon, size: 16),
-                label: Text(t.label),
-                selected: _tab == t.id,
-                showCheckmark: false,
-                onSelected: (_) => setState(() => _tab = t.id),
-              ),
-            ),
-        ],
+    return Padding(
+      padding: const EdgeInsets.only(top: 4, bottom: 4),
+      child: buildToolChipWrap<_AudioTab>(
+        items: _tabs,
+        selectedId: _tab,
+        idOf: (t) => t.id,
+        labelOf: (t) => t.label,
+        iconOf: (t) => t.icon,
+        onSelected: (id) => setState(() => _tab = id),
       ),
     );
   }
@@ -876,9 +911,9 @@ class _AudioPageState extends State<AudioPage> with AutomaticKeepAliveClientMixi
     );
   }
 
-  Widget _errorCard(String? error) {
+  Widget _errorCard(String? error, {VoidCallback? onRetry}) {
     if (error == null) return const SizedBox.shrink();
-    return Padding(padding: const EdgeInsets.only(top: 10), child: ErrorBox(error));
+    return Padding(padding: const EdgeInsets.only(top: 10), child: ErrorBox(error, onRetry: onRetry));
   }
 
   // ---- Speech ---------------------------------------------------------------
@@ -897,6 +932,11 @@ class _AudioPageState extends State<AudioPage> with AutomaticKeepAliveClientMixi
             hintText: 'Type what you want spoken…',
             border: OutlineInputBorder(),
           ),
+        ),
+        PromptAssistStrip(
+          controller: _speechText,
+          kind: 'audio',
+          onChanged: () => setState(() {}),
         ),
         const SizedBox(height: 12),
         const Text('Voice', style: _kLabel),
@@ -952,22 +992,18 @@ class _AudioPageState extends State<AudioPage> with AutomaticKeepAliveClientMixi
           ),
         ),
         const SizedBox(height: 14),
-        Row(
-          children: [
-            FilledButton.icon(
-              icon: const Icon(Icons.graphic_eq_rounded),
-              label: const Text('Speak'),
-              onPressed: _speechBusy || _speechText.text.trim().isEmpty ? null : _speak,
-            ),
-            if (_speechBusy) ...[
-              const SizedBox(width: 12),
-              const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
-              const SizedBox(width: 8),
-              const Text('Generating…', style: _kHint),
-            ],
-          ],
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton.icon(
+            style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+            icon: _speechBusy
+                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                : const Icon(Icons.graphic_eq_rounded),
+            label: Text(_speechBusy ? 'Generating speech…' : 'Speak'),
+            onPressed: _speechBusy || _speechText.text.trim().isEmpty ? null : _speak,
+          ),
         ),
-        _errorCard(_speechError),
+        _errorCard(_speechError, onRetry: _speak),
         if (_lastBytes != null || _lastUrl != null) ...[
           const SizedBox(height: 10),
           Row(
@@ -982,6 +1018,29 @@ class _AudioPageState extends State<AudioPage> with AutomaticKeepAliveClientMixi
                 icon: const Icon(Icons.stop_rounded),
                 label: const Text('Stop'),
                 onPressed: _stopPlayback,
+              ),
+              const SizedBox(width: 10),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.download_rounded, size: 18),
+                label: const Text('Save'),
+                onPressed: () {
+                  if (_lastBytes != null) {
+                    saveMediaBytesDirect(
+                      context,
+                      bytes: _lastBytes!,
+                      fileName: 'speech.$_lastFormat',
+                      mimeType: audioMimeForExt(_lastFormat),
+                    );
+                  } else if (_lastUrl != null) {
+                    saveMediaBytes(
+                      context,
+                      api,
+                      url: _lastUrl!,
+                      fileName: 'speech.$_lastFormat',
+                      mimeType: audioMimeForExt(_lastFormat),
+                    );
+                  }
+                },
               ),
             ],
           ),
@@ -1460,7 +1519,7 @@ class _AudioPageState extends State<AudioPage> with AutomaticKeepAliveClientMixi
             ),
           ],
         ),
-        _errorCard(_cleanError),
+        _errorCard(_cleanError, onRetry: _processClip),
         _runStatus(),
       ],
     );
@@ -1567,7 +1626,7 @@ class _AudioPageState extends State<AudioPage> with AutomaticKeepAliveClientMixi
           onPressed: _transBusy || _pickedBytes == null ? null : _transcribe,
         ),
         if (_transBusy) const Padding(padding: EdgeInsets.only(top: 10), child: Text('Transcribing… the model may download on first use.', style: _kHint)),
-        _errorCard(_transError),
+        _errorCard(_transError, onRetry: _transcribe),
         if (_transcript != null && _transcript!.isNotEmpty) ...[
           const SizedBox(height: 12),
           StudioCard(
@@ -1761,6 +1820,20 @@ class _AudioPageState extends State<AudioPage> with AutomaticKeepAliveClientMixi
                 ],
               ),
             ),
+            if (id.isNotEmpty)
+              IconButton(
+                icon: const Icon(Icons.download_rounded, size: 20),
+                tooltip: 'Save file',
+                onPressed: url.isEmpty
+                    ? null
+                    : () => saveMediaBytes(
+                          context,
+                          api,
+                          url: url,
+                          fileName: '$id.mp3',
+                          mimeType: 'audio/mpeg',
+                        ),
+              ),
             if (id.isNotEmpty)
               IconButton(
                 icon: const Icon(Icons.delete_outline_rounded),

@@ -416,7 +416,16 @@ class _ChatToolsSheetState extends State<_ChatToolsSheet> {
             subtitle: 'Let the model call tools from your connected MCP servers.',
             icon: Icons.hub_rounded,
             value: o.mcpEnabled,
-            onChanged: (v) => setState(() => o.mcpEnabled = v),
+            onChanged: (v) => setState(() {
+              o.mcpEnabled = v;
+              // Turning it on with nothing picked means every enabled server;
+              // pre-tick them so the selection is visible and editable.
+              if (v && o.mcpServerIds.isEmpty) {
+                o.mcpServerIds.addAll(_servers
+                    .map((s) => (s['id'] ?? '').toString())
+                    .where((id) => id.isNotEmpty));
+              }
+            }),
           ),
           if (o.mcpEnabled) ...[
             if (_servers.isEmpty)
@@ -446,6 +455,15 @@ class _ChatToolsSheetState extends State<_ChatToolsSheet> {
                   ],
                 ),
               ),
+            Padding(
+              padding: const EdgeInsets.only(top: 2, bottom: 6),
+              child: Text(
+                o.mcpServerIds.isEmpty
+                    ? 'Every enabled MCP server on this Studio host will be used.'
+                    : '${o.mcpServerIds.length} server${o.mcpServerIds.length == 1 ? '' : 's'} picked — untick one to drop it.',
+                style: muted,
+              ),
+            ),
           ],
 
           _title('Tool permissions'),

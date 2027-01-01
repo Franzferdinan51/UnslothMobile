@@ -421,15 +421,17 @@ class SparkChart extends StatelessWidget {
     return SizedBox(
       height: height,
       width: double.infinity,
-      child: CustomPaint(
-        painter: _SparkPainter(
-          values: values,
-          color: c,
-          grid: context.colors.onSurface.withValues(alpha: 0.08),
-          secondary: secondary,
-          secondaryColor: StudioColors.warning,
-          showDots: showDots,
-          smooth: smooth,
+      child: RepaintBoundary(
+        child: CustomPaint(
+          painter: _SparkPainter(
+            values: values,
+            color: c,
+            grid: context.colors.onSurface.withValues(alpha: 0.08),
+            secondary: secondary,
+            secondaryColor: StudioColors.warning,
+            showDots: showDots,
+            smooth: smooth,
+          ),
         ),
       ),
     );
@@ -457,7 +459,7 @@ class _SparkPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final all = [...values, ...(secondary ?? const <double>[])];
+    final all = [...values, ...(secondary ?? const <double>[])].where((v) => v.isFinite).toList();
     if (all.length < 2) return;
     var minV = all.reduce(math.min);
     var maxV = all.reduce(math.max);
@@ -484,7 +486,8 @@ class _SparkPainter extends CustomPainter {
       return Offset(x, y);
     }
 
-    void drawSeries(List<double> data, Color c) {
+    void drawSeries(List<double> raw, Color c) {
+      final data = raw.where((v) => v.isFinite).toList();
       if (data.length < 2) return;
       final pts = [for (var i = 0; i < data.length; i++) point(i, data[i], data.length)];
       final path = Path()..moveTo(pts.first.dx, pts.first.dy);
@@ -540,9 +543,26 @@ class _SparkPainter extends CustomPainter {
     if (secondary != null && secondary!.length > 1) drawSeries(secondary!, secondaryColor);
   }
 
+  static bool _sameNumbers(List<double>? a, List<double>? b) {
+    if (identical(a, b)) {
+      // In-place mutated lists: painter already holds same ref; force repaint only if equal length & contents snapshot differs.
+      return false;
+    }
+    if (a == null || b == null) return a == b;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
   @override
   bool shouldRepaint(covariant _SparkPainter old) =>
-      old.values != values || old.secondary != secondary || old.color != color || old.showDots != showDots;
+      !_sameNumbers(old.values, values) ||
+      !_sameNumbers(old.secondary, secondary) ||
+      old.color != color ||
+      old.showDots != showDots ||
+      old.smooth != smooth;
 }
 
 /// Time/date/number formatting helpers.

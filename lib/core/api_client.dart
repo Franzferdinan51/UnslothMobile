@@ -7,6 +7,7 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 
 import 'models.dart';
+import 'chat_store.dart';
 
 class StudioApiException implements Exception {
   final String message;
@@ -136,22 +137,46 @@ class StudioApi {
   }
 
   Future<dynamic> put(String path, [Map<String, dynamic>? body]) async {
-    final r = await _send(() => _client
-        .put(_uri(path), headers: _headers, body: jsonEncode(body ?? const {}))
-        .timeout(const Duration(seconds: 60)));
-    return _decode(r, path);
+    try {
+      final r = await _send(() => _client
+          .put(_uri(path), headers: _headers, body: jsonEncode(body ?? const {}))
+          .timeout(const Duration(seconds: 60)));
+      return _decode(r, path);
+    } on SocketException catch (e) {
+      throw StudioApiException('Cannot reach the server (${e.message})');
+    } on TimeoutException {
+      throw StudioApiException('The server took too long to answer');
+    } on http.ClientException catch (e) {
+      throw StudioApiException('Connection failed: ${e.message}');
+    }
   }
 
   Future<dynamic> patch(String path, [Map<String, dynamic>? body]) async {
-    final r = await _send(() => _client
-        .patch(_uri(path), headers: _headers, body: jsonEncode(body ?? const {}))
-        .timeout(const Duration(seconds: 60)));
-    return _decode(r, path);
+    try {
+      final r = await _send(() => _client
+          .patch(_uri(path), headers: _headers, body: jsonEncode(body ?? const {}))
+          .timeout(const Duration(seconds: 60)));
+      return _decode(r, path);
+    } on SocketException catch (e) {
+      throw StudioApiException('Cannot reach the server (${e.message})');
+    } on TimeoutException {
+      throw StudioApiException('The server took too long to answer');
+    } on http.ClientException catch (e) {
+      throw StudioApiException('Connection failed: ${e.message}');
+    }
   }
 
   Future<dynamic> delete(String path, [Map<String, dynamic>? query]) async {
-    final r = await _send(() => _client.delete(_uri(path, query), headers: _headers).timeout(const Duration(seconds: 60)));
-    return _decode(r, path);
+    try {
+      final r = await _send(() => _client.delete(_uri(path, query), headers: _headers).timeout(const Duration(seconds: 60)));
+      return _decode(r, path);
+    } on SocketException catch (e) {
+      throw StudioApiException('Cannot reach the server (${e.message})');
+    } on TimeoutException {
+      throw StudioApiException('The server took too long to answer');
+    } on http.ClientException catch (e) {
+      throw StudioApiException('Connection failed: ${e.message}');
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -390,17 +415,19 @@ class StudioApi {
 
   Future<void> deleteThread(String id) async {
     // Studio deletes threads via DELETE /api/chat/threads with a JSON body.
-    final r = await _client
-        .delete(
-          _uri('/api/chat/threads'),
-          headers: _headers,
-          body: jsonEncode({
-            'ids': [id],
-            'delete_files': false,
-            'archived_only': false,
-          }),
-        )
-        .timeout(const Duration(seconds: 60));
+    final r = await _send(
+      () => _client
+          .delete(
+            _uri('/api/chat/threads'),
+            headers: _headers,
+            body: jsonEncode({
+              'ids': [id],
+              'delete_files': false,
+              'archived_only': false,
+            }),
+          )
+          .timeout(const Duration(seconds: 60)),
+    );
     _decode(r, '/api/chat/threads');
   }
 
@@ -418,13 +445,19 @@ class StudioApi {
   }
 
   /// Server-side fork of a thread (copies messages into a new thread id).
-  Future<void> forkThread(String id, {String? newThreadId}) async {
+  /// Returns the new thread id so callers can navigate to the fork.
+  Future<String> forkThread(String id, {String? newThreadId}) async {
     final rid = newThreadId ??
         '__LOCALID_${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}${Random().nextInt(0xFFFF).toRadixString(36)}';
-    await post('/api/chat/threads/$id/fork', {
+    final res = await post('/api/chat/threads/$id/fork', {
       'newThreadId': rid,
       'createdAt': DateTime.now().millisecondsSinceEpoch,
     });
+    if (res is Map) {
+      final got = (res['threadId'] ?? res['id'] ?? (res['thread'] is Map ? (res['thread'] as Map)['id'] : null))?.toString();
+      if (got != null && got.isNotEmpty) return got;
+    }
+    return rid;
   }
 
   Future<void> setArchived(String id, bool archived) async {
@@ -448,11 +481,64 @@ class StudioApi {
     return out;
   }
 
-  Future<void> syncMessages(String threadId, List<ChatMessage> msgs) async {
-    await put('/api/chat/threads/$threadId/messages', {
+  /// Message counts for many threads in one call (Studio's batch endpoint).
+  Future<Map<String, int>> chatMessageCounts(List<String> threadIds) async {
+    if (threadIds.isEmpty) return const {};
+    final j = await post('/api/chat/messages:counts', {'threadIds': threadIds});
+    final m = (j is Map && j['countsByThreadId'] is Map) ? j['countsByThreadId'] as Map : const {};
+    return {
+      for (final e in m.entries) e.key.toString(): e.value is num ? (e.value as num).toInt() : 0,
+    };
+  }
+
+  /// Last-message previews for many threads in one call. Studio's batch
+  /// endpoint returns the stored messages; we keep only a short one-line
+  /// summary per thread so the chat list can show it without opening a chat.
+  Future<Map<String, ThreadPreview>> chatThreadPreviews(List<String> threadIds) async {
+    if (threadIds.isEmpty) return const {};
+    final j = await post('/api/chat/messages:batch', {'threadIds': threadIds, 'view': 'search'});
+    final byThread = (j is Map && j['messagesByThreadId'] is Map) ? j['messagesByThreadId'] as Map : const {};
+    final out = <String, ThreadPreview>{};
+    for (final id in threadIds) {
+      final raw = byThread[id];
+      if (raw is! List) continue;
+      final msgs = <ChatMessage>[];
+      for (final m in raw) {
+        if (m is Map) {
+          try {
+            msgs.add(ChatMessage.fromJson(Map<String, dynamic>.from(m)));
+          } catch (_) {}
+        }
+      }
+      if (msgs.isEmpty) continue;
+      String text = '';
+      for (final m in msgs.reversed) {
+        final t = previewFromText(m.text);
+        if (t.isNotEmpty) {
+          text = t;
+          break;
+        }
+        final media = m.mediaParts;
+        if (media.isNotEmpty) {
+          text = media.length == 1 ? previewLabelForPart(media.first) : '${media.length} attachments';
+          break;
+        }
+      }
+      out[id] = ThreadPreview(text, msgs.length);
+    }
+    return out;
+  }
+
+  Future<void> syncMessages(
+    String threadId,
+    List<ChatMessage> msgs, {
+    List<String> deletedIds = const [],
+    bool pruneMissing = false,
+  }) async {
+    await put('/api/chat/threads/$threadId/messages?echoMessages=false', {
       'messages': [for (final m in msgs) if (!m.streaming) m.toSyncJson(threadId)],
-      'pruneMissing': false,
-      'deletedMessageIds': <String>[],
+      'pruneMissing': pruneMissing,
+      'deletedMessageIds': deletedIds,
     });
   }
 
@@ -667,7 +753,7 @@ class StudioApi {
   }
 
   Future<List<DatasetItem>> localDatasets() async {
-    final j = await get('/api/datasets/local');
+    final j = await get('/api/hub/datasets/local');
     final out = <DatasetItem>[];
     if (j is Map && j['datasets'] is List) {
       for (final d in j['datasets'] as List) {
@@ -888,9 +974,8 @@ class StudioApi {
   /// Raw bytes for a media URL (gallery file, frame, upload). Used to build the
   /// base64 inputs the image/video condition workflows take.
   Future<Uint8List> fetchBytes(String pathOrUrl) async {
-    final r = await http
-        .get(Uri.parse(mediaUrl(pathOrUrl)), headers: {'Authorization': 'Bearer $token'})
-        .timeout(const Duration(seconds: 180));
+    final uri = Uri.parse(mediaUrl(pathOrUrl));
+    final r = await _send(() => http.get(uri, headers: {'Authorization': 'Bearer $token'}).timeout(const Duration(seconds: 180)));
     if (r.statusCode >= 400) {
       throw StudioApiException('Could not fetch media (${r.statusCode})', status: r.statusCode);
     }
@@ -1059,6 +1144,23 @@ class StudioApi {
       return Map<String, dynamic>.from(j);
     }
     return {};
+  }
+
+  /// POST /api/chat/attachment-originals (multipart `file`).
+  /// Returns {sha256, sizeBytes} for the stored original, which the message's
+  /// attachment record points at (`original: {sha256, sizeBytes}`).
+  Future<Map<String, dynamic>> uploadAttachmentOriginal({
+    required String name,
+    required Uint8List bytes,
+    required String mime,
+  }) async {
+    final req = http.MultipartRequest('POST', _uri('/api/chat/attachment-originals'));
+    req.headers.addAll({'Authorization': 'Bearer $token', 'Accept': 'application/json'});
+    req.files.add(http.MultipartFile.fromBytes('file', bytes, filename: name));
+    final streamed = await req.send().timeout(const Duration(seconds: 120));
+    final r = await http.Response.fromStream(streamed);
+    final j = _decode(r, '/api/chat/attachment-originals');
+    return j is Map ? Map<String, dynamic>.from(j) : <String, dynamic>{};
   }
 
   /// One Audio page run: music, sfx, convert, edit, separate (`POST /audio/run`).
