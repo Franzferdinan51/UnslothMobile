@@ -559,11 +559,14 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
           IconButton(
             onPressed: _openTools,
             icon: Badge(
+              // A quiet "tools are active" dot — Material's default Badge is
+              // error-red, which reads as a warning instead of a state.
               isLabelVisible: _opts.hasTools,
-              smallSize: 8,
-              child: const Icon(Icons.tune_rounded),
+              backgroundColor: scheme.primary,
+              smallSize: 7,
+              child: Icon(_opts.hasTools ? Icons.tune_rounded : Icons.tune_outlined),
             ),
-            tooltip: 'Chat tools',
+            tooltip: _opts.hasTools ? 'Chat tools — on' : 'Chat tools — off',
           ),
           PopupMenuButton<String>(
             tooltip: 'More',
