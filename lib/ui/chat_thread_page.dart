@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:provider/provider.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../core/api_client.dart';
 import '../core/chat_options.dart';
@@ -27,7 +28,7 @@ class ChatThreadPage extends StatefulWidget {
   State<ChatThreadPage> createState() => _ChatThreadPageState();
 }
 
-class _ChatThreadPageState extends State<ChatThreadPage> {
+class _ChatThreadPageState extends State<ChatThreadPage> with WidgetsBindingObserver {
   final _input = TextEditingController();
   final _scroll = ScrollController();
   final _random = Random();
@@ -48,6 +49,14 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
   Completer<void>? _done;
   String? _error;
 
+  // Screen-off / background handling: a phone that sleeps suspends the app and
+  // the SSE socket dies. That is not a model error — the reply is picked up
+  // again automatically as soon as the app is back in front.
+  bool _appPaused = false;
+  DateTime? _resumedAt;
+  bool _resumePending = false;
+  bool _pausedNote = false;
+
   // Per-chat Studio options: thinking, tools, MCP, knowledge, sampling.
   ChatOptions _opts = ChatOptions(temperature: 0.6, topP: 0.95);
 
@@ -58,12 +67,46 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _thread = widget.thread;
     _load();
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _appPaused = false;
+      _resumedAt = DateTime.now();
+      if (_resumePending && mounted) {
+        _resumePending = false;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _continueInterrupted();
+        });
+      }
+    } else {
+      _appPaused = true;
+    }
+  }
+
+  /// True when the transport error lines up with the screen going off.
+  bool _droppedWhileAsleep() {
+    if (_appPaused) return true;
+    final r = _resumedAt;
+    return r != null && DateTime.now().difference(r) < const Duration(seconds: 4);
+  }
+
+  void _keepAwake(bool on) {
+    // Best effort: keeps the screen (and the SSE socket) alive while a reply
+    // is streaming so locking the phone no longer kills the answer.
+    try {
+      on ? WakelockPlus.enable() : WakelockPlus.disable();
+    } catch (_) {}
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _keepAwake(false);
     _flushTimer?.cancel();
     unawaited(_persistLocal()); // leaving mid-reply must not lose the chat
     _input.dispose();
@@ -318,6 +361,9 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
   /// Streams a reply for [assistant] from everything already in [_messages].
   Future<void> _runCompletion(StudioApi api, ChatMessage assistant) async {
     var cur = assistant;
+    _resumePending = false;
+    _pausedNote = false;
+    _keepAwake(true);
     final idx = _messages.indexOf(assistant);
     final history = _messages.sublist(0, idx < 0 ? _messages.length - 1 : idx);
     final payload = <Map<String, String>>[];
@@ -479,16 +525,39 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
     } catch (e) {
       cur.streaming = false;
       cur.statusText = null;
-      if (cur.parts.isEmpty && cur.tools.isEmpty && _messages.length > 1) _messages.remove(cur);
-      if (mounted && !_stopRequested) {
-        setState(() {
-          _error = e is StudioApiException ? e.message : e.toString();
-        });
+      final dropped = e is StudioApiException && e.transport;
+      if (dropped && !_stopRequested && _droppedWhileAsleep()) {
+        // The phone slept mid-reply and the socket died with it. Keep the
+        // conversation, hide the scary error and continue on return.
+        if (cur.parts.isEmpty && cur.tools.isEmpty && _messages.length > 1) _messages.remove(cur);
+        if (mounted) {
+          setState(() {
+            _error = null;
+            _resumePending = true;
+            _pausedNote = true;
+          });
+          // Android/iOS often deliver the socket error *after* the resumed
+          // lifecycle event, so the resume callback has already run. Pick the
+          // reply up here shortly after waking if we're in front again.
+          Future.delayed(const Duration(milliseconds: 1500), () {
+            if (!mounted || !_resumePending || _appPaused) return;
+            _resumePending = false;
+            _continueInterrupted();
+          });
+        }
+      } else {
+        if (cur.parts.isEmpty && cur.tools.isEmpty && _messages.length > 1) _messages.remove(cur);
+        if (mounted && !_stopRequested) {
+          setState(() {
+            _error = e is StudioApiException ? e.message : e.toString();
+          });
+        }
       }
     } finally {
       _sub = null;
       _cancelId = null;
       _done = null;
+      _keepAwake(false);
       // Save whatever the turn produced — including a partial or failed reply.
       await _persist(api);
       if (mounted) {
@@ -496,6 +565,26 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
         _stickBottom();
       }
     }
+  }
+
+  /// Picks an interrupted reply back up (called on app resume or by the
+  /// "Continue reply" button). Same shape as regenerate: the unfinished
+  /// assistant turn is replaced and the model is asked again.
+  Future<void> _continueInterrupted() async {
+    if (_sending || !_hasModel) return;
+    final api = context.read<AppState>().api;
+    if (api == null) return;
+    if (_messages.isEmpty) return;
+    setState(() {
+      _pausedNote = false;
+      _error = null;
+      _stopRequested = false;
+      _sending = true;
+      if (_messages.last.role == 'assistant') _messages.removeLast();
+      _messages.add(ChatMessage(id: 'a${_id()}', role: 'assistant', parts: [], streaming: true));
+    });
+    _stickBottom();
+    await _runCompletion(api, _messages.last);
   }
 
   /// Confirms a paused tool call without UI, for tools on the always-allow list.
@@ -664,6 +753,29 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
       ),
       body: Column(
         children: [
+          if (_pausedNote && !_sending)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 6, 14, 0),
+              child: StudioCard(
+                padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+                child: Row(
+                  children: [
+                    Icon(Icons.nightlight_round, size: 18, color: Theme.of(context).colorScheme.primary),
+                    const SizedBox(width: 10),
+                    const Expanded(
+                      child: Text(
+                        'The screen went off and the connection dropped. The reply continues where you left off.',
+                        style: TextStyle(fontSize: 12.5, height: 1.35),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: _continueInterrupted,
+                      child: const Text('Continue'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           if (_error != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 6, 14, 0),
