@@ -52,21 +52,44 @@ class ChatRun extends ChangeNotifier with WidgetsBindingObserver {
   DateTime? startedAt;
 
   /// Usage from Studio's final `usage` chunk (stream_options.include_usage).
+  /// These describe the *current* assistant round — reset after every
+  /// `tool_round_end` so a tool round's wall time never drags the rate down.
   int? promptTokens;
   int? completionTokens;
   DateTime? _firstTokenAt;
+  DateTime? _lastDeltaAt;
   DateTime? _finishedAt;
   int _outChars = 0;
 
+  /// Engine timings Studio put on the final chunk (`predicted_per_second`),
+  /// i.e. the model's own decode speed — the figure LM Studio shows.
+  double? engineTokS;
+  int? predictedN;
+
   static const _charsPerToken = 4;
 
-  /// Output speed in tokens per second: a live estimate while streaming
-  /// (chars/4 over time since the first token) and the real figure from
-  /// Studio's usage chunk once the run has finished.
+  /// Output speed in tokens per second for the current round: the engine's
+  /// reported rate when Studio sent timings, else tokens over the round's
+  /// first-token→finish span (chars/4 live estimate before usage arrives).
   double? get tokS {
+    final engine = engineTokS;
+    if (engine != null && engine > 0) return engine;
     final start = _firstTokenAt ?? startedAt;
     if (start == null) return null;
-    final end = _finishedAt ?? DateTime.now();
+    // The generation really ends at the last streamed token: a tool call's
+    // execution time (which can be many seconds) must not count against it.
+    // If everything arrived in one burst the token span is too short to be a
+    // decode window, so fall back to the finish time.
+    final finished = _finishedAt;
+    final last = _lastDeltaAt;
+    final DateTime end;
+    if (finished == null) {
+      end = DateTime.now();
+    } else if (last != null && last.difference(start).inMilliseconds >= 100) {
+      end = last;
+    } else {
+      end = finished;
+    }
     final secs = end.difference(start).inMilliseconds / 1000.0;
     if (secs <= 0.05) return null;
     final exact = completionTokens;
@@ -75,6 +98,28 @@ class ChatRun extends ChangeNotifier with WidgetsBindingObserver {
         : _outChars / _charsPerToken;
     if (tokens < 1) return null;
     return tokens / secs;
+  }
+
+  /// Locks this round's speed + token count onto [m] (called at a tool-round
+  /// boundary and at the end of the run).
+  void _finishRound(ChatMessage m) {
+    _finishedAt ??= DateTime.now();
+    final rate = tokS;
+    if (rate != null) m.tokS = rate;
+    final exact = predictedN ?? completionTokens;
+    if (exact != null && exact > 0) m.outTokens = exact;
+  }
+
+  /// Fresh counters for the next assistant round.
+  void _resetRoundMetrics() {
+    _firstTokenAt = null;
+    _lastDeltaAt = null;
+    _finishedAt = null;
+    _outChars = 0;
+    promptTokens = null;
+    completionTokens = null;
+    engineTokS = null;
+    predictedN = null;
   }
 
   String? _cancelId;
@@ -260,11 +305,7 @@ class ChatRun extends ChangeNotifier with WidgetsBindingObserver {
     pausedNote = false;
     _keepAwake(true);
     startedAt = DateTime.now();
-    _firstTokenAt = null;
-    _finishedAt = null;
-    _outChars = 0;
-    promptTokens = null;
-    completionTokens = null;
+    _resetRoundMetrics();
     _notify();
     // Never end the request history on an assistant turn: Studio forwards it
     // as an assistant prefill, which engines like LM Studio's Splash reject
@@ -297,10 +338,18 @@ class ChatRun extends ChangeNotifier with WidgetsBindingObserver {
           try {
             final j = jsonDecode(ev.value);
             if (j is Map) {
-              final ct = j['completion_tokens'];
-              final pt = j['prompt_tokens'];
+              final u = j['usage'] is Map ? j['usage'] as Map : j;
+              final ct = u['completion_tokens'];
+              final pt = u['prompt_tokens'];
               if (ct is num && ct > 0) completionTokens = ct.toInt();
               if (pt is num && pt > 0) promptTokens = pt.toInt();
+              final tm = j['timings'];
+              if (tm is Map) {
+                final pps = tm['predicted_per_second'];
+                if (pps is num && pps > 0) engineTokS = pps.toDouble();
+                final pn = tm['predicted_n'];
+                if (pn is num && pn > 0) predictedN = pn.toInt();
+              }
             }
           } catch (_) {}
         case 'tool_status':
@@ -352,11 +401,15 @@ class ChatRun extends ChangeNotifier with WidgetsBindingObserver {
           }
         case 'tool_round_end':
           // Studio ran the tool(s); the next tokens open a fresh assistant turn.
+          // This round's speed is locked on its own bubble first, then the
+          // counters restart so tool time doesn't count against the next one.
+          _finishRound(cur);
           cur.streaming = false;
           cur.statusText = null;
           final next = ChatMessage(id: 'a${_id()}', role: 'assistant', parts: [], streaming: true);
           cur = next;
           messages.add(next);
+          _resetRoundMetrics();
           _notify();
         case 'server_error':
           throw StudioApiException(ev.value);
@@ -414,9 +467,7 @@ class ChatRun extends ChangeNotifier with WidgetsBindingObserver {
           // The link dropped before any answer text arrived: one silent retry.
           cur.parts.clear();
           cur.tools.clear();
-          _outChars = 0;
-          _firstTokenAt = null;
-          completionTokens = null;
+          _resetRoundMetrics();
           cur.statusText = 'Connection dropped — retrying…';
           cur.streaming = true;
           _scheduleFlush();
@@ -483,12 +534,7 @@ class ChatRun extends ChangeNotifier with WidgetsBindingObserver {
         } catch (_) {}
         _observing = false;
       }
-      _finishedAt = DateTime.now();
-      final rate = tokS;
-      if (rate != null) {
-        cur.tokS = rate;
-        if (completionTokens != null) cur.outTokens = completionTokens;
-      }
+      _finishRound(cur);
       // Save whatever the turn produced — including a partial or failed reply.
       await _persist();
       sending = false;
@@ -500,7 +546,9 @@ class ChatRun extends ChangeNotifier with WidgetsBindingObserver {
   /// Counts streamed output so a live tok/s can be shown before the run ends.
   void _noteOutput(String delta) {
     if (delta.isEmpty) return;
-    _firstTokenAt ??= DateTime.now();
+    final now = DateTime.now();
+    _firstTokenAt ??= now;
+    _lastDeltaAt = now;
     _outChars += delta.length;
   }
 

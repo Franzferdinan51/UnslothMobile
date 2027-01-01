@@ -594,6 +594,14 @@ class StudioApi {
 
     try {
       var resp = await client.send(buildRequest());
+      if (resp.statusCode == 400 && external != null && payload['provider_request_usage'] == true) {
+        // A strict custom server may reject the usage request: retry without it.
+        try {
+          await resp.stream.drain<void>();
+        } catch (_) {}
+        payload.remove('provider_request_usage');
+        resp = await client.send(buildRequest());
+      }
       if (resp.statusCode == 401 && onUnauthorized != null) {
         try {
           await resp.stream.drain<void>();
@@ -651,8 +659,15 @@ class StudioApi {
             if (obj is! Map) continue;
             final choices = obj['choices'];
             final usage = obj['usage'];
-            if (usage is Map && (usage['completion_tokens'] != null || usage['prompt_tokens'] != null)) {
-              yield MapEntry('usage', jsonEncode(usage));
+            final timings = obj['timings'];
+            if (usage is Map || timings is Map) {
+              // Studio attaches engine timings (predicted_per_second) to the
+              // final chunk; pass both on so the app shows the engine's own
+              // speed rather than only a wall-clock estimate.
+              final hasTokens = usage is Map && (usage['completion_tokens'] != null || usage['prompt_tokens'] != null);
+              if (hasTokens || timings is Map) {
+                yield MapEntry('usage', jsonEncode({'usage': usage, 'timings': timings}));
+              }
               if (choices is! List || choices.isEmpty) continue;
             }
             if (choices is List && choices.isNotEmpty) {
@@ -1227,5 +1242,10 @@ Map<String, dynamic> _externalFields(ExternalModel e) {
     'external_model': e.model,
   };
   if (e.providerBaseUrl.isNotEmpty) m['provider_base_url'] = e.providerBaseUrl;
+  // Ask Studio to request token usage from the upstream server (stream_options
+  // include_usage). LM Studio and other OpenAI-compatible servers report it;
+  // Studio then also attaches engine timings (predicted_per_second), which is
+  // the model's real tok/s. A 400 retry below drops it for strict servers.
+  m['provider_request_usage'] = true;
   return m;
 }

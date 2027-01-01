@@ -135,6 +135,109 @@ void main() {
     expect(msgs.last.tokS!, greaterThan(0));
   });
 
+  test('a tool-round run rates each assistant bubble on its own round and prefers Studio timings', () async {
+    final api = TokFakeApi(() async* {
+      yield const MapEntry('reasoning', 'thinking about the question');
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      yield const MapEntry('text', 'Let me search that.');
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      // Round 1 final chunk: Studio usage + engine timings.
+      yield const MapEntry(
+          'usage',
+          '{"usage":{"prompt_tokens":10,"completion_tokens":50},'
+              '"timings":{"source":"studio","predicted_n":50,"predicted_per_second":120.0}}');
+      yield const MapEntry('tool_round_end', '{}');
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      yield const MapEntry('text', 'Here is the answer you asked for.');
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      yield const MapEntry(
+          'usage',
+          '{"usage":{"prompt_tokens":10,"completion_tokens":20},'
+              '"timings":{"source":"studio","predicted_n":20,"predicted_per_second":140.5}}');
+    });
+    final app = AppState();
+    final t = _thread();
+    final msgs = [
+      ChatMessage(id: 'u1', role: 'user', parts: [ChatPart('text', 'search something')]),
+      ChatMessage(id: 'a1', role: 'assistant', parts: [], streaming: true),
+    ];
+    app.runs.start(
+      app: app,
+      api: api,
+      thread: t,
+      messages: msgs,
+      opts: ChatOptions(),
+      assistant: msgs.last,
+    );
+    for (var i = 0; i < 200 && app.runs.isWorking(t.id); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(app.runs.isWorking(t.id), isFalse);
+    final assistants = msgs.where((m) => m.role == 'assistant').toList();
+    expect(assistants.length, 2);
+    // Round 1 was locked on its own bubble when the tool round ended.
+    expect(assistants[0].tokS, closeTo(120.0, 0.001));
+    expect(assistants[0].outTokens, 50);
+    // Round 2 shows the engine rate, not wall-clock (the 400 ms tool gap would
+    // have dragged a wall-clock figure miles below the engine's 140 tok/s).
+    expect(assistants[1].tokS, closeTo(140.5, 0.001));
+    expect(assistants[1].outTokens, 20);
+  });
+
+  test('wall-clock fallback also restarts after a tool round', () async {
+    final api = TokFakeApi(() async* {
+      yield const MapEntry('text', 'round one text here');
+      yield const MapEntry('tool_round_end', '{}');
+      // Model-side tool work takes 600 ms: must not count against round two.
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      yield const MapEntry('text', 'round two text here');
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    });
+    final app = AppState();
+    final t = _thread();
+    final msgs = [
+      ChatMessage(id: 'u1', role: 'user', parts: [ChatPart('text', 'go')]),
+      ChatMessage(id: 'a1', role: 'assistant', parts: [], streaming: true),
+    ];
+    app.runs.start(app: app, api: api, thread: t, messages: msgs, opts: ChatOptions(), assistant: msgs.last);
+    for (var i = 0; i < 200 && app.runs.isWorking(t.id); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    final assistants = msgs.where((m) => m.role == 'assistant').toList();
+    expect(assistants.length, 2);
+    expect(assistants[1].tokS, isNotNull);
+    // Round two: 20 chars => 5 tokens over ~0.2 s: well above the 8 tok/s a
+    // run-wide span including the 600 ms tool gap would have produced.
+    expect(assistants[1].tokS!, greaterThan(12));
+  });
+
+  test('a tool wait after the last token does not drag the round rate down', () async {
+    final api = TokFakeApi(() async* {
+      yield MapEntry('text', 'abcd' * 30); // 120 chars => 30 tokens
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      yield MapEntry('text', 'abcd' * 30);
+      // The model stopped talking; Studio runs a slow tool (800 ms) before
+      // emitting usage. That wait is not generation time.
+      await Future<void>.delayed(const Duration(milliseconds: 800));
+      yield const MapEntry('usage', '{"prompt_tokens": 5, "completion_tokens": 60}');
+    });
+    final app = AppState();
+    final t = _thread();
+    final msgs = [
+      ChatMessage(id: 'u1', role: 'user', parts: [ChatPart('text', 'run a tool')]),
+      ChatMessage(id: 'a1', role: 'assistant', parts: [], streaming: true),
+    ];
+    app.runs.start(app: app, api: api, thread: t, messages: msgs, opts: ChatOptions(), assistant: msgs.last);
+    for (var i = 0; i < 200 && app.runs.isWorking(t.id); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(msgs.last.outTokens, 60);
+    expect(msgs.last.tokS, isNotNull);
+    // 60 tokens over ~0.1 s of streaming; including the 0.8 s tool wait would
+    // have reported ~66 tok/s or less — require clearly more than that.
+    expect(msgs.last.tokS!, greaterThan(200));
+  });
+
   testWidgets('a finished reply shows its tok/s in the message stats row', (tester) async {
     tester.view.physicalSize = const Size(420, 900);
     tester.view.devicePixelRatio = 1.0;
