@@ -8,6 +8,12 @@
 	<string>Scan a pairing QR code from Unsloth Studio to connect this app.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Connect to Unsloth Studio running on your Mac or PC on this network.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Pick photos and videos from your library to attach to a chat.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Used when you attach an audio recording to a chat.</string>
+	<key>NSAppleMusicUsageDescription</key>
+	<string>Pick audio files to attach to a chat.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>
