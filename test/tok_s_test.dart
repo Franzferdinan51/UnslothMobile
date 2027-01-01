@@ -238,7 +238,7 @@ void main() {
     expect(msgs.last.tokS!, greaterThan(200));
   });
 
-  testWidgets('a finished reply shows its tok/s in the message stats row', (tester) async {
+  testWidgets('tok/s sits under the reply, not beside the stop button, and the actions sheet repeats it', (tester) async {
     tester.view.physicalSize = const Size(420, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -260,7 +260,21 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump(const Duration(milliseconds: 200));
+    // Footer under the reply carries it; the composer/stop row does not.
     expect(find.textContaining('31.4 tok/s'), findsOneWidget);
+    expect(find.textContaining('11 chars · ~3 tokens · 31.4 tok/s'), findsOneWidget);
+    expect(find.textContaining(':').evaluate().where((e) {
+      final w = e.widget as Text;
+      return (w.data ?? '').contains('tok/s') && !(w.data ?? '').contains('chars');
+    }), isEmpty);
+    // It's also in the message actions sheet.
+    final moreBtn = find.byWidgetPredicate((w) =>
+        w is Icon && w.icon == Icons.more_horiz_rounded && w.size == 15);
+    expect(moreBtn, findsOneWidget);
+    await tester.tap(moreBtn);
+    await tester.pumpAndSettle();
+    expect(find.text('Generation speed'), findsOneWidget);
+    expect(find.textContaining('31.4 tok/s'), findsNWidgets(2));
     expect(tester.takeException(), isNull);
   });
 }

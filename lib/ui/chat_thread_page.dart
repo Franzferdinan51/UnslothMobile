@@ -722,6 +722,19 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
                 ],
               ),
             ),
+            if (!isUser && m.tokS != null)
+              ListTile(
+                dense: true,
+                leading: Icon(Icons.speed_rounded, size: 20,
+                    color: scheme.onSurface.withValues(alpha: 0.6)),
+                title: Text('Generation speed',
+                    style: TextStyle(color: scheme.onSurface.withValues(alpha: 0.75))),
+                trailing: Text(
+                  '${m.tokS!.toStringAsFixed(1)} tok/s'
+                  '${m.outTokens != null && m.outTokens! > 0 ? ' · ${m.outTokens} tok' : ''}',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: scheme.onSurface.withValues(alpha: 0.75)),
+                ),
+              ),
             ListTile(
               dense: true,
               enabled: m.text.trim().isNotEmpty,
@@ -1168,8 +1181,7 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
                     controller: _input,
                     sending: _sending,
                     workingLabel: (_run != null && _run!.sending && _run!.startedAt != null)
-                        ? '${_clock(DateTime.now().difference(_run!.startedAt!))}'
-                            '${_run!.tokS != null ? ' · ${_run!.tokS!.toStringAsFixed(1)} tok/s' : ''}'
+                        ? _clock(DateTime.now().difference(_run!.startedAt!))
                         : null,
                     followUpMode: queue.mode,
                     onToggleFollowUp: _toggleFollowUpMode,
