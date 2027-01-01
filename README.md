@@ -8,7 +8,8 @@ A native Flutter client (iOS + Android) for Unsloth Studio — talk to the Studi
 - **Chat** — streaming replies with reasoning blocks, markdown, code blocks, stop/regenerate, per-chat tool and sampling options.
 - **Tools in chat** — web search, code execution, image generation, knowledge search and deep research toggle on by default; live tool cards show what ran (arguments, spinner → check, tap to expand the result) and the reply continues after the tool call.
 - **GenUI cards** — optional system prompt renders fenced `genui` blocks as stat tiles, progress bars, lists, chips, key-values, tables and callouts.
-- **Create / Media studio** — Images and Video generation + galleries (in-app video player), Audio TTS/STT and recent clips, Translate with streaming.
+- **Create / Media studio** — Images and Video generation + galleries (in-app video player), Translate with streaming.
+- **Audio** — Studio's Audio page in full: Speech (TTS), Voices (preview, save from a clip, delete), Music (prompt + lyrics + instrumental, length, takes), Sounds (SFX), Change voice, Edit words, Clean & split (trim/fade/effect/background + stem separation), Transcribe, and a Train pointer; shared now-playing bar with pause/resume, seek and stop.
 - **Models** — local models (load/unload, GGUF variants) and external providers, model picker sheet.
 - **Train** — datasets and training runs.
 - **Monitor** — host system metrics.

@@ -1012,6 +1012,44 @@ class StudioApi {
     return {};
   }
 
+  /// One Audio page run: music, sfx, convert, edit, separate (`POST /audio/run`).
+  Future<Map<String, dynamic>> audioRun(Map<String, dynamic> body) async {
+    final j = await post('/api/inference/audio/run', body, const Duration(minutes: 20));
+    return j is Map ? Map<String, dynamic>.from(j) : <String, dynamic>{};
+  }
+
+  Future<void> audioCancel(String cancelId) async {
+    try {
+      await post('/api/inference/audio/cancel', {'cancel_id': cancelId}, const Duration(seconds: 15));
+    } catch (_) {}
+  }
+
+  Future<void> audioDeleteVoice(String id) async {
+    await delete('/api/inference/audio/voices/$id');
+  }
+
+  /// Saves a voice from an uploaded input (`POST /audio/voices`).
+  Future<Map<String, dynamic>> audioCreateVoice({
+    required String name,
+    required String inputId,
+    String? transcript,
+    String? description,
+  }) async {
+    final j = await post('/api/inference/audio/voices', {
+      'source': {'input_id': inputId},
+      'name': name,
+      if (transcript != null && transcript.trim().isNotEmpty) 'transcript': transcript.trim(),
+      if (description != null && description.trim().isNotEmpty) 'description': description.trim(),
+    }, const Duration(minutes: 3));
+    return j is Map ? Map<String, dynamic>.from(j) : <String, dynamic>{};
+  }
+
+  /// Trim / fade / effect / background on a saved clip.
+  Future<Map<String, dynamic>> audioProcessClip(String clipId, Map<String, dynamic> body) async {
+    final j = await post('/api/inference/audio/gallery/$clipId/process', body, const Duration(minutes: 5));
+    return j is Map ? Map<String, dynamic>.from(j) : <String, dynamic>{};
+  }
+
   /// Transcribes a previously uploaded audio input.
   Future<Map<String, dynamic>> audioTranscribeInput(String inputId, {String? model, String? language}) async {
     final j = await post('/api/inference/audio/inputs/$inputId/transcribe', {
