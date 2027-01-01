@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/foundation.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,6 +10,7 @@ import 'package:provider/provider.dart';
 
 import '../core/api_client.dart';
 import '../core/app_state.dart';
+import '../core/audio_format.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
 
@@ -139,8 +143,22 @@ class _AudioPageState extends State<AudioPage> with AutomaticKeepAliveClientMixi
   // Playback helpers
   // ---------------------------------------------------------------------------
 
-  Future<void> _playBytes(Uint8List bytes, String fmt) async {
-    await _player.play(BytesSource(bytes, mimeType: 'audio/$fmt'));
+  /// Plays downloaded audio. iOS's AVPlayer cannot identify a temp file with
+  /// no extension ("Failed to set playerItem"), so on Apple platforms the
+  /// bytes are written to a temp file carrying the real container extension.
+  Future<void> _playBytes(Uint8List bytes, {String? fmt, String? mime}) async {
+    final ext = audioExtFor(fmt: fmt, mime: mime, bytes: bytes);
+    final type = audioMimeForExt(ext);
+    if (!kIsWeb && (defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.macOS)) {
+      // Write a temp file that carries the real extension: AVPlayer needs it.
+      final dir = Directory('${Directory.systemTemp.path}/unsloth_audio');
+      if (!await dir.exists()) await dir.create(recursive: true);
+      final file = File('${dir.path}/clip_${DateTime.now().microsecondsSinceEpoch}.$ext');
+      await file.writeAsBytes(bytes, flush: true);
+      await _player.play(DeviceFileSource(file.path, mimeType: type));
+    } else {
+      await _player.play(BytesSource(bytes, mimeType: type));
+    }
   }
 
   /// Fetches [url] with the API's auth headers, then plays the bytes.
@@ -150,11 +168,8 @@ class _AudioPageState extends State<AudioPage> with AutomaticKeepAliveClientMixi
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
       throw StudioApiException('Could not download audio (HTTP ${resp.statusCode})');
     }
-    if (fmt != null && fmt.isNotEmpty) {
-      await _playBytes(resp.bodyBytes, fmt);
-    } else {
-      await _player.play(BytesSource(resp.bodyBytes));
-    }
+    final mime = resp.headers['content-type'];
+    await _playBytes(resp.bodyBytes, fmt: fmt, mime: mime);
   }
 
   Future<void> _speak() async {
@@ -179,7 +194,7 @@ class _AudioPageState extends State<AudioPage> with AutomaticKeepAliveClientMixi
         _lastBytes = res;
         _lastUrl = null;
         _lastFormat = _format;
-        await _playBytes(res, _format);
+        await _playBytes(res, fmt: _format);
       } else if (res is Map) {
         final m = Map<String, dynamic>.from(res);
         final rawUrl = (m['url'] ?? m['file_url'] ?? m['audio_url'])?.toString();
@@ -215,7 +230,7 @@ class _AudioPageState extends State<AudioPage> with AutomaticKeepAliveClientMixi
     if (api == null) return;
     try {
       if (_lastBytes != null) {
-        await _playBytes(_lastBytes!, _lastFormat);
+        await _playBytes(_lastBytes!, fmt: _lastFormat);
       } else if (_lastUrl != null) {
         await _playUrl(api, _lastUrl!, fmt: _lastFormat);
       }
