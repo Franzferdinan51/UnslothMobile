@@ -19,8 +19,9 @@ class AppState extends ChangeNotifier {
   static const _kPalette = 'unsloth.palette';
   static const _kAutoAllow = 'unsloth.auto_allow_tools';
 
+  // flutter_secure_storage 11+ migrates old EncryptedSharedPreferences data to
+  // its own cipher automatically, so no AndroidOptions flag is needed.
   final FlutterSecureStorage _secure = const FlutterSecureStorage(
-    aOptions: AndroidOptions(encryptedSharedPreferences: true),
     iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock),
   );
 

@@ -323,7 +323,7 @@ class StudioApi {
   Future<void> downloadModel(String repoId, {String? variant}) async {
     await post('/api/hub/download', {
       'repo_id': repoId,
-      if (variant != null) 'gguf_variant': variant,
+      'gguf_variant': ?variant,
     });
   }
 
@@ -413,7 +413,7 @@ class StudioApi {
     await post('/api/inference/tool-confirm', {
       'approval_id': approvalId,
       'decision': allow ? 'allow' : 'deny',
-      if (sessionId != null) 'session_id': sessionId,
+      'session_id': ?sessionId,
     });
   }
 
@@ -490,7 +490,7 @@ class StudioApi {
       'temperature': temperature,
       'top_p': topP,
       if (maxTokens != null && maxTokens > 0) 'max_tokens': maxTokens,
-      if (cancelId != null) 'cancel_id': cancelId,
+      'cancel_id': ?cancelId,
       ...?options,
     };
     http.Request buildRequest() => http.Request('POST', _uri('/api/inference/chat/completions'))

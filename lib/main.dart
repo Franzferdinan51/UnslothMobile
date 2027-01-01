@@ -11,6 +11,12 @@ import 'widgets/common.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  // Gallery, video and GenUI images load lazily by default; give the shared
+  // image cache a sensible ceiling so heavy media browsing stays smooth on
+  // phones without letting decoded bitmaps balloon memory.
+  final imageCache = PaintingBinding.instance.imageCache;
+  imageCache.maximumSize = 300;
+  imageCache.maximumSizeBytes = 200 << 20;
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
     statusBarColor: Colors.transparent,
   ));

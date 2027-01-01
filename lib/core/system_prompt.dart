@@ -23,7 +23,7 @@ Use GenUI cards to present structured results instead of long prose when it make
 
 /// The built-in system prompt sent with every chat by default: the persona
 /// plus the GenUI card contract.
-const String defaultSystemPrompt = assistantPersonaPrompt + '\n$genUiSystemPrompt';
+const String defaultSystemPrompt = '$assistantPersonaPrompt\n$genUiSystemPrompt';
 
 /// True when [text] already carries the GenUI card instructions.
 bool promptHasGenUi(String text) => text.contains('tagged genui') || text.contains('```genui');

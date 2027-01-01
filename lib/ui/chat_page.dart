@@ -207,6 +207,7 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
         ],
       ),
     );
+    if (!mounted) return;
     if (name == null || name.isEmpty) return;
     try {
       final store = context.read<AppState>().chatStore;

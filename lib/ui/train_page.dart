@@ -142,10 +142,12 @@ class _LiveTabState extends State<_LiveTab> {
         ],
       ),
     );
+    if (!mounted) return;
     if (choice == null || choice == 'keep') return;
     setState(() => _stopping = true);
+    final api = context.read<AppState>().api!;
     try {
-      await context.read<AppState>().api!.stopTraining(save: choice == 'save', jobId: st.jobId);
+      await api.stopTraining(save: choice == 'save', jobId: st.jobId);
       if (mounted) toast(context, choice == 'save' ? 'Stopping and saving a checkpoint…' : 'Cancelling the run…');
     } catch (e) {
       if (mounted) toast(context, e is StudioApiException ? e.message : 'Stop failed: $e');

@@ -113,11 +113,13 @@ class _ModelsPageState extends State<ModelsPage> with AutomaticKeepAliveClientMi
         final ok = await _confirmUnload(m);
         if (ok != true) return;
         await api.unloadModel(m.id);
+        if (!mounted) return;
         toast(context, 'Unloaded ${m.shortName}');
         await _refresh();
       } else {
         setState(() => _busyId = m.id);
         await api.loadModel(m.id);
+        if (!mounted) return;
         toast(context, 'Loading ${m.shortName}…');
         // _poll picks up the transition to loaded.
       }

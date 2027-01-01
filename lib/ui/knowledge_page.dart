@@ -164,6 +164,7 @@ class _KnowledgePageState extends State<KnowledgePage> {
       ),
     );
     if (ok != true) return;
+    if (!mounted) return;
     final api = context.read<AppState>().api!;
     try {
       await api.deleteKnowledgeBase(id);
@@ -398,6 +399,7 @@ class _KbDetailPageState extends State<_KbDetailPage> {
       ),
     );
     if (ok != true) return;
+    if (!mounted) return;
     final api = context.read<AppState>().api!;
     try {
       await api.deleteDocument(id);

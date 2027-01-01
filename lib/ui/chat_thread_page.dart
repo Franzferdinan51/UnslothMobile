@@ -16,7 +16,6 @@ import '../core/chat_store.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
-import '../core/system_prompt.dart';
 import '../widgets/genui.dart';
 import 'glass.dart';
 import '../widgets/model_picker.dart';
@@ -57,6 +56,7 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
   // Per-chat Studio options: thinking, tools, MCP, knowledge, sampling.
   ChatOptions _opts = ChatOptions(temperature: 0.6, topP: 0.95);
 
+  bool get _hasAwaitingTool => _messages.any((m) => m.tools.any((t) => t['awaiting'] == true));
   bool get _hasModel => _external != null || _active != null;
   String get _modelLabel => _external?.shortName ?? _active?.shortName ?? '';
   String get _threadModelId => _external?.threadModelId ?? _active?.id ?? '';
@@ -205,7 +205,7 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
       }
       // A brand-new chat starts on the model the user last picked.
       if (_thread == null && ext == null && active == null) {
-        final last = context.read<AppState>().lastModelId;
+        final last = app.lastModelId;
         final lp = ExternalModel.tryParse(last);
         if (lp != null) {
           final p = providers.where((p) => p.id == lp.providerId).firstOrNull;
@@ -582,10 +582,13 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
                         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, controller: _scroll,
                         padding: const EdgeInsets.fromLTRB(14, 12, 14, 16),
                         itemCount: _messages.length,
-                        itemBuilder: (ctx, i) => _MessageBubble(
+                        // Each bubble is its own layer: a streaming reply
+                        // repaints only that bubble, not the whole list.
+                        itemBuilder: (ctx, i) => RepaintBoundary(
+                          child: _MessageBubble(
                           message: _messages[i],
                           showThinking: _opts.thinking,
-                          suppressWait: _messages.any((m) => m.tools.any((t) => t['awaiting'] == true)),
+                          suppressWait: _hasAwaitingTool,
                           onDecide: _decideTool,
                           onAlways: (row) => _decideTool(row, true, always: true),
                           onPrompt: (p) {
@@ -596,6 +599,7 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
                           onRegenerate: (!_sending && i == _messages.length - 1 && !_messages[i].isUser)
                               ? _regenerate
                               : null,
+                          ),
                         ),
                       ),
           ),

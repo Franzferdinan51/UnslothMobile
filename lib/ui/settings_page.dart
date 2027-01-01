@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../core/api_client.dart';
 import '../core/app_state.dart';
@@ -355,12 +356,49 @@ class _SettingsPageState extends State<SettingsPage> with AutomaticKeepAliveClie
                   'manage and download models, watch training live, export checkpoints and monitor the host.',
                   style: TextStyle(fontSize: 12.5, height: 1.45, color: scheme.onSurface.withValues(alpha: 0.65)),
                 ),
+                const SizedBox(height: 8),
+                Text(
+                  'Built on Unsloth Studio\'s open API and design language. Unsloth, Unsloth Studio and the Unsloth '
+                  'logo belong to Unsloth AI; this is a community client, not an official Unsloth app.',
+                  style: TextStyle(fontSize: 11.5, height: 1.4, color: scheme.onSurface.withValues(alpha: 0.5)),
+                ),
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 4,
+                  children: [
+                    TextButton.icon(
+                      onPressed: () => _openLink('https://github.com/unslothai/unsloth'),
+                      icon: const Icon(Icons.code_rounded, size: 15),
+                      label: const Text('Unsloth on GitHub'),
+                    ),
+                    TextButton.icon(
+                      onPressed: () => _openLink('https://unsloth.ai'),
+                      icon: const Icon(Icons.public_rounded, size: 15),
+                      label: const Text('unsloth.ai'),
+                    ),
+                    TextButton.icon(
+                      onPressed: () => _openLink('https://docs.unsloth.ai'),
+                      icon: const Icon(Icons.menu_book_rounded, size: 15),
+                      label: const Text('Docs'),
+                    ),
+                  ],
+                ),
               ],
             ),
           ),
         ],
       ),
     );
+  }
+  Future<void> _openLink(String url) async {
+    final uri = Uri.tryParse(url);
+    if (uri == null) return;
+    try {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      await Clipboard.setData(ClipboardData(text: url));
+      if (mounted) toast(context, 'Link copied');
+    }
   }
 }
 

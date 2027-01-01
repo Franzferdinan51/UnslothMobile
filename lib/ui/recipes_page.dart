@@ -181,6 +181,7 @@ class _RecipesPageState extends State<RecipesPage> {
       ),
     );
     if (ok != true) return;
+    if (!mounted) return;
     setState(() => _jobBusy = true);
     final api = context.read<AppState>().api!;
     try {

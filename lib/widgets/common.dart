@@ -102,6 +102,12 @@ class SectionHeader extends StatelessWidget {
 
   const SectionHeader(this.title, {super.key, this.trailing, this.action});
 
+  Widget? _trailingText(BuildContext context) {
+    final t = trailing;
+    if (t == null) return null;
+    return Text(t, style: TextStyle(fontSize: 12, color: context.colors.onSurface.withValues(alpha: 0.5)));
+  }
+
   @override
   Widget build(BuildContext context) {
     return Padding(
@@ -119,9 +125,8 @@ class SectionHeader extends StatelessWidget {
               ),
             ),
           ),
-          if (trailing != null)
-            Text(trailing!, style: TextStyle(fontSize: 12, color: context.colors.onSurface.withValues(alpha: 0.5))),
-          if (action != null) action!,
+          ?_trailingText(context),
+          ?action,
         ],
       ),
     );

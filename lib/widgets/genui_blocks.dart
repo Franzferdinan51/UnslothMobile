@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../theme/app_theme.dart';
+import 'genui_interactive.dart';
 import 'genui_parse.dart';
 
 const _labelStyle = TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, letterSpacing: 0.6);
@@ -22,16 +23,31 @@ Widget? buildGenUiSection(
     'progress' || 'gauge' || 'meters' || 'bars' => _progress(context, s),
     'chart' || 'graph' || 'sparkline' || 'linechart' || 'line_chart' || 'barchart' || 'bar_chart' ||
     'areachart' || 'area_chart' || 'stockchart' || 'stock' || 'financial' || 'financialchart' ||
-    'candlestick' || 'candlestickchart' || 'ohlc' || 'pricechart' => _chart(context, s),
-    'table' => _table(context, s),
+    'candlestick' || 'candlestickchart' || 'ohlc' || 'pricechart' || 'pie' || 'piechart' || 'pie_chart' ||
+    'donut' || 'doughnut' || 'donutchart' || 'donut_chart' => GenUiChartBlock(spec: s),
+    'table' => GenUiTableBlock(spec: s),
     'list' || 'bullets' => _list(context, s),
-    'checklist' || 'check' || 'todo' => _checklist(context, s),
+    'checklist' || 'check' || 'todo' => GenUiChecklistBlock(spec: s),
+    'quiz' || 'flashcards' || 'flashcard' || 'study' => GenUiQuizBlock(spec: s),
+    'poll' || 'choice' || 'vote' || 'voting' || 'choicepicker' || 'choice_picker' => GenUiPollBlock(spec: s, onPrompt: onPrompt),
+    'slider' || 'calculator' || 'calc' || 'whatif' || 'what_if' || 'simulate' || 'simulator' => GenUiSliderBlock(spec: s),
+    'form' || 'questionnaire' || 'survey' => GenUiFormBlock(spec: s, onPrompt: onPrompt),
+    'accordion' || 'faq' || 'fold' || 'collapsible' => GenUiAccordionBlock(
+        spec: s,
+        onPrompt: onPrompt,
+        depth: depth,
+        builder: (ctx, map, p, d) => buildGenUiSection(ctx, map, onPrompt: p, depth: d) ?? const SizedBox.shrink(),
+      ),
+    'diff' || 'patch' || 'unifieddiff' || 'changes' => GenUiDiffBlock(spec: s),
+    'imagegrid' || 'image_grid' || 'gallery' || 'photos' || 'photogrid' => GenUiImageGridBlock(spec: s),
+    'carousel' || 'slides' || 'deck' || 'swiper' => GenUiCarouselBlock(spec: s, onPrompt: onPrompt),
+    'heatmap' || 'calendar' || 'activity' || 'contributions' => GenUiHeatmapBlock(spec: s),
     'steps' || 'plan' => _steps(context, s),
     'timeline' || 'history' => _timeline(context, s),
-    'cards' || 'grid' || 'tiles' => _cards(context, s),
+    'cards' || 'grid' || 'tiles' => _cards(context, s, onPrompt),
     'keyvalue' || 'kv' || 'facts' => _kv(context, s),
     'callout' || 'alert' || 'note' || 'banner' => _callout(context, s),
-    'chips' || 'tags' || 'pills' => _chips(context, s),
+    'chips' || 'tags' || 'pills' || 'followups' || 'follow_ups' => _chips(context, s, onPrompt),
     'links' || 'sources' || 'references' => _links(context, s),
     'quote' || 'blockquote' => _quote(context, s),
     'image' || 'img' || 'picture' => _image(context, s),
@@ -186,393 +202,9 @@ Widget _progress(BuildContext context, Map s) {
 // Charts (bar / line / area)
 // ---------------------------------------------------------------------------
 
-Widget _chart(BuildContext context, Map s) {
-  final scheme = context.colors;
-  final rawType = (gstr(s, 'type') ?? '').toLowerCase();
-  var kind = (gstr(s, 'kind') ?? gstr(s, 'chart') ?? gstr(s, 'chartType') ?? '').toLowerCase();
-  if (kind.isEmpty) {
-    kind = rawType.contains('area')
-        ? 'area'
-        : rawType.contains('bar') || rawType.contains('column')
-            ? 'bar'
-            : 'line';
-  }
-  if (kind.contains('area') || kind.contains('filled')) kind = 'area';
-  if (kind.contains('bar') || kind.contains('column')) kind = 'bar';
-  var labels = glabels(s['labels']);
-  final names = <String>[];
-  final series = <List<double>>[];
-  final raw = s['data'] ?? s['values'] ?? s['points'] ?? s['closes'];
-
-  void addSeries(List<double> vals, String name) {
-    if (vals.isEmpty) return;
-    series.add(vals);
-    names.add(name);
-  }
-
-  final rawSeries = s['series'] ?? s['datasets'];
-  dynamic labelSource = raw;
-  if (rawSeries is Map) {
-    // {"series": {"Spot": [..], "Futures": [..]}}
-    for (final e in rawSeries.entries) {
-      addSeries(gvalues(e.value), '${e.key}');
-    }
-  } else if (rawSeries is List && rawSeries.isNotEmpty) {
-    for (final ser in gmaps(rawSeries)) {
-      final pts = ser['values'] ?? ser['data'] ?? ser['points'] ?? ser['close'];
-      if (labelSource == null && pts is List && pts.isNotEmpty && pts.first is Map) labelSource = pts;
-      addSeries(
-        gvalues(pts),
-        (gstr(ser, 'name') ?? gstr(ser, 'label') ?? '').toString(),
-      );
-    }
-  } else if (raw is Map) {
-    // {"data": {"2026-01-01": 88764, ...}}
-    final keys = raw.keys.map((k) => '$k').toList();
-    if (labels.isEmpty) labels = keys;
-    addSeries(gvalues(raw.values.toList()), gstr(s, 'name') ?? '');
-  } else {
-    addSeries(gvalues(raw), gstr(s, 'name') ?? '');
-  }
-  // [{date: "...", price: 88764}, ...] or [[x, y], ...]: take x labels from
-  // the points when the section has no explicit "labels".
-  if (labels.isEmpty &&
-      labelSource is List &&
-      labelSource.isNotEmpty &&
-      (labelSource.first is Map || labelSource.first is List)) {
-    labels = glabels(labelSource);
-  }
-  if (series.isEmpty) return const SizedBox.shrink();
-  var count = 0;
-  for (final sr in series) {
-    if (sr.length > count) count = sr.length;
-  }
-  if (count == 0) return const SizedBox.shrink();
-  final unit = gstr(s, 'unit') ?? '';
-
-  final palette = <Color>[
-    scheme.primary,
-    StudioColors.info,
-    StudioColors.warning,
-    StudioColors.success,
-    StudioColors.danger,
-  ];
-  final colors = [for (var i = 0; i < series.length; i++) palette[i % palette.length]];
-
-  String fmt(num v) {
-    if (v == v.roundToDouble() && v.abs() < 1e9) return '${v.toInt()}';
-    if (v.abs() >= 1000) return v.toStringAsFixed(0);
-    return v.toStringAsFixed(2).replaceAll(RegExp(r'0+$'), '').replaceAll(RegExp(r'\.$'), '');
-  }
-
-  var minV = double.infinity;
-  var maxV = -double.infinity;
-  for (final sr in series) {
-    for (final v in sr) {
-      if (v < minV) minV = v;
-      if (v > maxV) maxV = v;
-    }
-  }
-  if (minV == maxV) {
-    minV = minV - 1;
-    maxV = maxV + 1;
-  }
-  final isBar = kind == 'bar';
-
-  String shortLabel(String t) {
-    final s = t.trim();
-    if (s.length <= 8) return s;
-    // 2026-01-15 → strip the year; other long labels get ellipsised.
-    final iso = RegExp(r'^\d{4}-(\d{2})-(\d{2})').firstMatch(s);
-    if (iso != null) return '${iso.group(1)}-${iso.group(2)}';
-    return '${s.substring(0, 7)}…';
-  }
-
-  final xLabels = <int, String>{};
-  if (labels.isNotEmpty) {
-    final n = labels.length;
-    xLabels[0] = shortLabel(labels.first);
-    if (n > 2) xLabels[(n / 2).floor()] = shortLabel(labels[(n / 2).floor()]);
-    if (n > 1) xLabels[n - 1] = shortLabel(labels.last);
-  }
-
-  return Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Row(
-        children: [
-          Text(
-            'high $unit${fmt(maxV)} · low $unit${fmt(minV)}',
-            style: TextStyle(fontSize: 11, color: scheme.onSurface.withValues(alpha: 0.55)),
-          ),
-          const Spacer(),
-          if (series.length > 1)
-            Flexible(
-              child: Wrap(
-                spacing: 8,
-                children: [
-                  for (var i = 0; i < series.length; i++)
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(width: 8, height: 8, decoration: BoxDecoration(color: colors[i], shape: BoxShape.circle)),
-                        const SizedBox(width: 4),
-                        Text(
-                          names[i].isEmpty ? 'Series ${i + 1}' : names[i],
-                          style: TextStyle(fontSize: 11, color: scheme.onSurface.withValues(alpha: 0.65)),
-                        ),
-                      ],
-                    ),
-                ],
-              ),
-            ),
-        ],
-      ),
-      const SizedBox(height: 6),
-      SizedBox(
-        height: 150,
-        width: double.infinity,
-        child: CustomPaint(
-          painter: _ChartPainter(
-            series: series,
-            colors: colors,
-            isBar: isBar,
-            fill: kind == 'area',
-            gridColor: scheme.onSurface.withValues(alpha: 0.08),
-            minV: minV,
-            maxV: maxV,
-          ),
-        ),
-      ),
-      if (xLabels.isNotEmpty) ...[
-        const SizedBox(height: 4),
-        Row(
-          children: [
-            for (var i = 0; i < count; i++)
-              if (xLabels.containsKey(i) && xLabels[i]!.isNotEmpty)
-                Expanded(
-                  child: Text(
-                    xLabels[i]!,
-                    textAlign: i == 0 ? TextAlign.start : (i == count - 1 ? TextAlign.end : TextAlign.center),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11, color: scheme.onSurface.withValues(alpha: 0.55)),
-                  ),
-                ),
-          ],
-        ),
-      ],
-    ],
-  );
-}
-
-class _ChartPainter extends CustomPainter {
-  _ChartPainter({
-    required this.series,
-    required this.colors,
-    required this.isBar,
-    required this.fill,
-    required this.gridColor,
-    required this.minV,
-    required this.maxV,
-  });
-
-  final List<List<double>> series;
-  final List<Color> colors;
-  final bool isBar;
-  final bool fill;
-  final Color gridColor;
-  final double minV;
-  final double maxV;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final grid = Paint()
-      ..color = gridColor
-      ..strokeWidth = 1;
-    for (var g = 1; g <= 3; g++) {
-      final y = size.height * g / 4;
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), grid);
-    }
-    final span = maxV - minV;
-    if (span <= 0) return;
-    double yOf(double v) => size.height - ((v - minV) / span) * (size.height - 8) - 4;
-
-    if (isBar) {
-      var n = 0;
-      for (final sr in series) {
-        if (sr.length > n) n = sr.length;
-      }
-      if (n == 0) return;
-      final groupW = size.width / n;
-      final barW = (groupW * 0.62) / series.length;
-      for (var i = 0; i < n; i++) {
-        for (var s = 0; s < series.length; s++) {
-          if (i >= series[s].length) continue;
-          final v = series[s][i];
-          final x = i * groupW + groupW * 0.19 + s * barW;
-          final top = yOf(v);
-          final baseline = yOf(minV < 0 && maxV > 0 ? 0 : minV);
-          final rect = Rect.fromLTRB(
-            x,
-            top.clamp(0.0, size.height),
-            x + barW * 0.86,
-            baseline.clamp(0.0, size.height),
-          );
-          canvas.drawRRect(RRect.fromRectAndRadius(rect, const Radius.circular(3)), Paint()..color = colors[s].withValues(alpha: 0.85));
-        }
-      }
-      return;
-    }
-
-    for (var s = 0; s < series.length; s++) {
-      final sr = series[s];
-      if (sr.isEmpty) continue;
-      final dx = sr.length == 1 ? 0.0 : size.width / (sr.length - 1);
-      final path = Path();
-      final fillPath = Path();
-      for (var i = 0; i < sr.length; i++) {
-        final x = sr.length == 1 ? size.width / 2 : i * dx;
-        final y = yOf(sr[i]);
-        if (i == 0) {
-          path.moveTo(x, y);
-          fillPath.moveTo(x, size.height);
-          fillPath.lineTo(x, y);
-        } else {
-          path.lineTo(x, y);
-          fillPath.lineTo(x, y);
-        }
-      }
-      if (fill && sr.length > 1) {
-        fillPath.lineTo(sr.length == 1 ? size.width / 2 : size.width, size.height);
-        fillPath.close();
-        canvas.drawPath(
-          fillPath,
-          Paint()
-            ..shader = LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [colors[s].withValues(alpha: 0.28), colors[s].withValues(alpha: 0.02)],
-            ).createShader(Rect.fromLTWH(0, 0, size.width, size.height)),
-        );
-      }
-      canvas.drawPath(
-        path,
-        Paint()
-          ..color = colors[s]
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2
-          ..strokeCap = StrokeCap.round
-          ..strokeJoin = StrokeJoin.round,
-      );
-      // Dots when the series is short enough to read.
-      if (sr.length <= 40) {
-        for (var i = 0; i < sr.length; i++) {
-          final x = sr.length == 1 ? size.width / 2 : i * dx;
-          canvas.drawCircle(Offset(x, yOf(sr[i])), 2.3, Paint()..color = colors[s]);
-        }
-      } else if (sr.length > 0) {
-        canvas.drawCircle(
-          Offset(size.width, yOf(sr.last)),
-          3.2,
-          Paint()..color = colors[s],
-        );
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(_ChartPainter old) =>
-      old.series != series || old.minV != minV || old.maxV != maxV || old.isBar != isBar || old.fill != fill;
-}
-
 // ---------------------------------------------------------------------------
 // Table
 // ---------------------------------------------------------------------------
-
-Widget _table(BuildContext context, Map s) {
-  final scheme = context.colors;
-  final headers = s['headers'] is List ? (s['headers'] as List).map((e) => '$e').toList() : <String>[];
-
-  List<String> cellsOf(dynamic row) {
-    if (row is List) return row.map((e) => e == null ? '' : '$e').toList();
-    if (row is Map) {
-      // A row may be a plain map of column -> value, or carry a cells list.
-      for (final k in const ['cells', 'values', 'row', 'data']) {
-        if (row[k] is List) return (row[k] as List).map((e) => '$e').toList();
-      }
-      if (headers.isNotEmpty) {
-        return [for (final h in headers) row[h] == null ? '' : '${row[h]}'];
-      }
-      return [for (final v in row.values) '$v'];
-    }
-    return ['$row'];
-  }
-
-  final rawRows = s['rows'] is List ? (s['rows'] as List) : (s['items'] is List ? (s['items'] as List) : const []);
-  final rows = rawRows.map(cellsOf).where((r) => r.isNotEmpty).toList();
-  if (headers.isEmpty && rows.isEmpty) return const SizedBox.shrink();
-  var cols = headers.isNotEmpty ? headers.length : 0;
-  for (final r in rows) {
-    if (r.length > cols) cols = r.length;
-  }
-  if (cols == 0) return const SizedBox.shrink();
-  const cellW = 122.0;
-
-  Widget cell(String text, {bool header = false}) => SizedBox(
-        width: cellW,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-          child: Text(
-            text,
-            maxLines: 3,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: header ? 12 : 12.5,
-              fontWeight: header ? FontWeight.w700 : FontWeight.w400,
-              height: 1.35,
-            ),
-          ),
-        ),
-      );
-
-  return SingleChildScrollView(
-    scrollDirection: Axis.horizontal,
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (headers.isNotEmpty)
-          Container(
-            decoration: BoxDecoration(
-              color: scheme.primary.withValues(alpha: 0.08),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Row(
-              children: [
-                for (var c = 0; c < cols; c++) cell(c < headers.length ? headers[c] : '', header: true),
-              ],
-            ),
-          ),
-        for (var ri = 0; ri < rows.length; ri++)
-          Container(
-            decoration: BoxDecoration(
-              border: Border(
-                bottom: ri < rows.length - 1
-                    ? BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.5))
-                    : BorderSide.none,
-              ),
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                for (var c = 0; c < cols; c++) cell(c < rows[ri].length ? rows[ri][c] : ''),
-              ],
-            ),
-          ),
-      ],
-    ),
-  );
-}
 
 // ---------------------------------------------------------------------------
 // List / checklist / steps / timeline
@@ -608,47 +240,6 @@ Widget _list(BuildContext context, Map s) {
             ],
           ),
         ),
-    ],
-  );
-}
-
-Widget _checklist(BuildContext context, Map s) {
-  final scheme = context.colors;
-  final items = s['items'] is List ? (s['items'] as List) : const [];
-  return Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      for (final raw in items)
-        Builder(builder: (context) {
-          final map = raw is Map ? raw : <String, dynamic>{'text': raw};
-          final text = gstr(map, 'text') ?? gstr(map, 'title') ?? gstr(map, 'label') ?? '$raw';
-          final checked = map['checked'] == true || map['done'] == true;
-          return Padding(
-            padding: const EdgeInsets.symmetric(vertical: 3),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(
-                  checked ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
-                  size: 18,
-                  color: checked ? StudioColors.success : scheme.onSurface.withValues(alpha: 0.4),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    text,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      height: 1.4,
-                      fontWeight: checked ? FontWeight.w500 : FontWeight.w400,
-                      color: checked ? scheme.onSurface.withValues(alpha: 0.6) : scheme.onSurface,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          );
-        }),
     ],
   );
 }
@@ -816,7 +407,7 @@ Widget _timeline(BuildContext context, Map s) {
 // Cards
 // ---------------------------------------------------------------------------
 
-Widget _cards(BuildContext context, Map s) {
+Widget _cards(BuildContext context, Map s, ValueChanged<String>? onPrompt) {
   final scheme = context.colors;
   final items = gmaps(s['items']);
   if (items.isEmpty) return const SizedBox.shrink();
@@ -828,7 +419,11 @@ Widget _cards(BuildContext context, Map s) {
       runSpacing: 10,
       children: [
         for (final it in items)
-          Container(
+          Builder(builder: (context) {
+            final cardPrompt = (gstr(it, 'prompt') ?? gstr(it, 'send') ?? '').toString();
+            final cardUrl = (gstr(it, 'url') ?? gstr(it, 'link') ?? '').toString();
+            final tappable = (cardPrompt.isNotEmpty && onPrompt != null) || cardUrl.isNotEmpty;
+            final box = Container(
             width: w,
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
@@ -866,9 +461,41 @@ Widget _cards(BuildContext context, Map s) {
                       style: _hint.copyWith(color: scheme.onSurface.withValues(alpha: 0.72)),
                     ),
                   ),
+                if (tappable)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(cardUrl.isNotEmpty ? Icons.open_in_new_rounded : Icons.arrow_forward_rounded, size: 12, color: scheme.primary),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text(
+                            (gstr(it, 'cta') ?? (cardUrl.isNotEmpty ? 'Open' : 'Ask')).toString(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: scheme.primary),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
               ],
             ),
-          ),
+            );
+            if (!tappable) return box;
+            return InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () {
+                if (cardUrl.isNotEmpty) {
+                  _openUrl(context, cardUrl);
+                } else if (onPrompt != null) {
+                  onPrompt(cardPrompt);
+                }
+              },
+              child: box,
+            );
+          }),
       ],
     );
   });
@@ -949,21 +576,46 @@ Widget _callout(BuildContext context, Map s) {
   );
 }
 
-Widget _chips(BuildContext context, Map s) {
+Widget _chips(BuildContext context, Map s, ValueChanged<String>? onPrompt) {
+  final scheme = context.colors;
   final items = s['items'] is List ? (s['items'] as List) : const [];
+  final followup = s['followup'] == true || s['followups'] == true || s['interactive'] == true;
   return Wrap(
     spacing: 6,
     runSpacing: 6,
     children: [
       for (final it in items)
-        Chip(
-          label: Text(
-            it is Map ? (gstr(it, 'label') ?? gstr(it, 'text') ?? '$it') : '$it',
-            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-          ),
-          visualDensity: VisualDensity.compact,
-          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        ),
+        Builder(builder: (context) {
+          final map = it is Map ? it : null;
+          final label = map != null ? (gstr(map, 'label') ?? gstr(map, 'text') ?? '$it') : '$it';
+          final prompt = map != null ? (gstr(map, 'prompt') ?? gstr(map, 'send')) : null;
+          final url = map != null ? (gstr(map, 'url') ?? gstr(map, 'link')) : null;
+          final act = (prompt != null && prompt.isNotEmpty && onPrompt != null) ||
+              (url != null && url.isNotEmpty) ||
+              (followup && onPrompt != null);
+          if (!act) {
+            return Chip(
+              label: Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+              visualDensity: VisualDensity.compact,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            );
+          }
+          return ActionChip(
+            avatar: Icon(url != null && url.isNotEmpty ? Icons.open_in_new_rounded : Icons.arrow_forward_rounded, size: 13, color: scheme.primary),
+            label: Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: scheme.primary)),
+            visualDensity: VisualDensity.compact,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            onPressed: () {
+              if (url != null && url.isNotEmpty) {
+                _openUrl(context, url);
+              } else if (prompt != null && prompt.isNotEmpty) {
+                onPrompt!(prompt);
+              } else {
+                onPrompt!(label);
+              }
+            },
+          );
+        }),
     ],
   );
 }
@@ -1066,16 +718,22 @@ Widget _image(BuildContext context, Map s) {
   final url = gstr(s, 'url') ?? gstr(s, 'src') ?? gstr(s, 'image') ?? '';
   final caption = gstr(s, 'caption') ?? gstr(s, 'alt') ?? '';
   if (url.isEmpty) return const SizedBox.shrink();
+  final cacheW = (MediaQuery.sizeOf(context).width * MediaQuery.devicePixelRatioOf(context)).round().clamp(200, 1400);
   return Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      ClipRRect(
+      InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => showGenUiImage(context, url, caption: caption),
+        child: ClipRRect(
         borderRadius: BorderRadius.circular(12),
         child: Image.network(
           url,
           width: double.infinity,
           fit: BoxFit.cover,
-          errorBuilder: (_, __, ___) => Container(
+          cacheWidth: cacheW,
+          gaplessPlayback: true,
+          errorBuilder: (_, _, _) => Container(
             height: 90,
             alignment: Alignment.center,
             color: scheme.onSurface.withValues(alpha: 0.05),
@@ -1084,6 +742,7 @@ Widget _image(BuildContext context, Map s) {
           loadingBuilder: (context, child, progress) =>
               progress == null ? child : Container(height: 90, alignment: Alignment.center, child: const CircularProgressIndicator(strokeWidth: 2)),
         ),
+      ),
       ),
       if (caption.isNotEmpty)
         Padding(
@@ -1094,53 +753,7 @@ Widget _image(BuildContext context, Map s) {
   );
 }
 
-Widget _code(BuildContext context, Map s) {
-  final scheme = context.colors;
-  final lang = gstr(s, 'language') ?? gstr(s, 'lang') ?? '';
-  final code = gstr(s, 'code') ?? gstr(s, 'text') ?? '';
-  if (code.isEmpty) return const SizedBox.shrink();
-  return Container(
-    width: double.infinity,
-    decoration: BoxDecoration(
-      color: scheme.onSurface.withValues(alpha: 0.05),
-      borderRadius: BorderRadius.circular(12),
-      border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.6)),
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Container(
-          padding: const EdgeInsets.fromLTRB(10, 6, 6, 6),
-          decoration: BoxDecoration(border: Border(bottom: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.5)))),
-          child: Row(
-            children: [
-              Text(lang.toUpperCase(), style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, letterSpacing: 0.5, color: scheme.onSurface.withValues(alpha: 0.55))),
-              const Spacer(),
-              IconButton(
-                visualDensity: VisualDensity.compact,
-                iconSize: 16,
-                tooltip: 'Copy',
-                onPressed: () {
-                  Clipboard.setData(ClipboardData(text: code));
-                  ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('Code copied')));
-                },
-                icon: const Icon(Icons.copy_rounded),
-              ),
-            ],
-          ),
-        ),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.all(10),
-          child: SelectableText(
-            code,
-            style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5, height: 1.45),
-          ),
-        ),
-      ],
-    ),
-  );
-}
+Widget _code(BuildContext context, Map s) => GenUiCodeBlock(spec: s);
 
 // ---------------------------------------------------------------------------
 // Tabs (nested sections)
