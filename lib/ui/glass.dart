@@ -81,6 +81,9 @@ class GlassSurface extends StatelessWidget {
       child: BackdropFilter(
         filter: ImageFilter.blur(sigmaX: blur, sigmaY: blur),
         child: Stack(
+          // passthrough: when the parent gives tight size (grid tiles) the
+          // glass fills it; when loose (chat bubbles) it hugs the content.
+          fit: StackFit.passthrough,
           children: [
             Container(
               padding: padding,

@@ -69,4 +69,31 @@ void main() {
     expect(find.text('Assistant bubble with a glass surface'), findsOneWidget);
     debugDefaultTargetPlatformOverride = null;
   });
+
+  testWidgets('glass fills a tight tile (grid stat cards) instead of hugging its text', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    await tester.pumpWidget(MaterialApp(
+      theme: buildStudioTheme(brightness: Brightness.dark, palette: studioPalettes.first, glass: true),
+      home: const Scaffold(
+        body: Center(
+          child: SizedBox(
+            width: 300,
+            height: 120,
+            child: GlassSurface(
+              padding: EdgeInsets.all(14),
+              child: Text('35°C'),
+            ),
+          ),
+        ),
+      ),
+    ));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    final fill = find.byWidgetPredicate(
+      (w) => w is Container && w.decoration is BoxDecoration && (w.decoration as BoxDecoration).gradient != null,
+    );
+    expect(fill, findsOneWidget);
+    expect(tester.getSize(fill), const Size(300, 120));
+    debugDefaultTargetPlatformOverride = null;
+  });
 }
