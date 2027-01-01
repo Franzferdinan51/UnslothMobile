@@ -16,6 +16,7 @@ import '../core/chat_store.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
+import '../core/system_prompt.dart';
 import '../widgets/genui.dart';
 import 'glass.dart';
 import '../widgets/model_picker.dart';
@@ -514,7 +515,7 @@ class _ChatThreadPageState extends State<ChatThreadPage> with WidgetsBindingObse
           temperature: _opts.temperature,
           topP: _opts.topP,
           maxTokens: _opts.maxTokens,
-          systemPrompt: _opts.systemPrompt,
+          systemPrompt: composeSystemPrompt(_opts.systemPrompt),
           thinking: _opts.thinking,
           options: _opts.toRequest(),
           cancelId: cancelId,

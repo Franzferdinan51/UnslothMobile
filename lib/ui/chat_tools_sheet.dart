@@ -6,6 +6,7 @@ import '../core/app_state.dart';
 import '../core/chat_options.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
+import '../core/system_prompt.dart';
 import '../widgets/genui.dart';
 
 /// Bottom sheet with the per-chat Unsloth Studio controls: thinking, built-in
@@ -502,8 +503,10 @@ class _ChatToolsSheetState extends State<_ChatToolsSheet> {
             minLines: 2,
             maxLines: 5,
             style: const TextStyle(fontSize: 13.5, height: 1.4),
-            decoration: const InputDecoration(
-              hintText: 'Optional instructions for this chat…',
+            decoration: InputDecoration(
+              hintText: 'Empty uses the built-in prompt',
+              helperText: 'Sent with every reply. GenUI card instructions are added automatically if missing.',
+              helperMaxLines: 2,
             ),
           ),
 
@@ -526,10 +529,11 @@ class _ChatToolsSheetState extends State<_ChatToolsSheet> {
               ),
               ActionChip(
                 avatar: Icon(Icons.cleaning_services_rounded, size: 14, color: scheme.onSurface.withValues(alpha: 0.6)),
-                label: const Text('Clear prompt', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                label: const Text('Reset to default', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
                 visualDensity: VisualDensity.compact,
                 onPressed: () => setState(() {
-                  _system.clear();
+                  _system.text = defaultSystemPrompt;
+                  _system.selection = TextSelection.collapsed(offset: _system.text.length);
                 }),
               ),
             ],

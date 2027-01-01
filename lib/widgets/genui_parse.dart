@@ -33,8 +33,9 @@ const String genUiSystemPrompt =
     'Actions that open a website, profile, map, or file MUST use the "url" field '
     '(an http/https link); actions that ask the assistant to do something next use "prompt". '
     'Never put a URL in "prompt" and never ask the assistant to "view" something when the '
-    'user clicked an action with a url. Use a block only when it clearly improves the '
-    'answer; plain text is fine for simple replies.';
+    'user clicked an action with a url. Prefer a block for comparisons, trends over time, '
+    'metrics, plans, checklists and source lists; plain text is fine for simple replies '
+    'and never wrap a one-line answer in a card.';
 
 /// One piece of an assistant message: markdown text, a GenUI block, or (while a
 /// reply is still streaming) a not-yet-closed GenUI block placeholder.

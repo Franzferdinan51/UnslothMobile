@@ -1,3 +1,5 @@
+import 'system_prompt.dart';
+
 /// Per-chat options that map onto Unsloth Studio's chat request fields
 /// (`/api/inference/chat/completions`): thinking, built-in tools, MCP
 /// connectors, knowledge-base scope and sampling parameters.
@@ -40,7 +42,7 @@ class ChatOptions {
   int? seed;
 
   ChatOptions({
-    this.systemPrompt = '',
+    this.systemPrompt = defaultSystemPrompt,
     this.thinking = true,
     this.reasoningEffort = 'medium',
     Set<String>? tools,
