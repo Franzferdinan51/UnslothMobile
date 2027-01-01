@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../core/api_client.dart';
@@ -49,6 +50,10 @@ class _ChatThreadPageState extends State<ChatThreadPage> with WidgetsBindingObse
   Completer<void>? _done;
   String? _error;
 
+  DateTime? _runStart;
+  Timer? _tick;
+  Timer? _draftTimer;
+
   // Screen-off / background handling: a phone that sleeps suspends the app and
   // the SSE socket dies. That is not a model error — the reply is picked up
   // again automatically as soon as the app is back in front.
@@ -69,7 +74,47 @@ class _ChatThreadPageState extends State<ChatThreadPage> with WidgetsBindingObse
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _thread = widget.thread;
+    _input.addListener(_onDraftChanged);
+    _restoreDraft();
     _load();
+  }
+
+  // ---- Drafts (per chat, survives the app being killed) --------------------
+
+  String get _draftKey => 'unsloth.draft.${_thread?.id ?? 'new'}';
+
+  Future<void> _restoreDraft() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final d = prefs.getString(_draftKey);
+      if (d != null && d.isNotEmpty && _input.text.isEmpty && mounted) {
+        _input.text = d;
+        _input.selection = TextSelection.collapsed(offset: d.length);
+        setState(() {});
+      }
+    } catch (_) {}
+  }
+
+  void _onDraftChanged() {
+    _draftTimer?.cancel();
+    _draftTimer = Timer(const Duration(milliseconds: 400), () async {
+      if (!mounted) return;
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final t = _input.text;
+        if (t.trim().isEmpty) {
+          await prefs.remove(_draftKey);
+        } else {
+          await prefs.setString(_draftKey, t);
+        }
+      } catch (_) {}
+    });
+  }
+
+  static String _clock(Duration d) {
+    final m = d.inMinutes;
+    final sec = d.inSeconds % 60;
+    return '$m:${sec.toString().padLeft(2, '0')}';
   }
 
   @override
@@ -107,6 +152,9 @@ class _ChatThreadPageState extends State<ChatThreadPage> with WidgetsBindingObse
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _keepAwake(false);
+    _tick?.cancel();
+    _draftTimer?.cancel();
+    _input.removeListener(_onDraftChanged);
     _flushTimer?.cancel();
     unawaited(_persistLocal()); // leaving mid-reply must not lose the chat
     _input.dispose();
@@ -364,6 +412,11 @@ class _ChatThreadPageState extends State<ChatThreadPage> with WidgetsBindingObse
     _resumePending = false;
     _pausedNote = false;
     _keepAwake(true);
+    _runStart = DateTime.now();
+    _tick?.cancel();
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted && _runStart != null) setState(() {});
+    });
     final idx = _messages.indexOf(assistant);
     final history = _messages.sublist(0, idx < 0 ? _messages.length - 1 : idx);
     final payload = <Map<String, String>>[];
@@ -557,6 +610,9 @@ class _ChatThreadPageState extends State<ChatThreadPage> with WidgetsBindingObse
       _sub = null;
       _cancelId = null;
       _done = null;
+      _tick?.cancel();
+      _tick = null;
+      _runStart = null;
       _keepAwake(false);
       // Save whatever the turn produced — including a partial or failed reply.
       await _persist(api);
@@ -644,6 +700,12 @@ class _ChatThreadPageState extends State<ChatThreadPage> with WidgetsBindingObse
 
   /// Archives the conversation on this device. Never touches the network.
   Future<void> _persistLocal() async {
+    if (_thread != null) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        if (prefs.containsKey('unsloth.draft.new')) await prefs.remove('unsloth.draft.new');
+      } catch (_) {}
+    }
     final store = _store;
     if (store == null || _messages.isEmpty) return;
     try {
@@ -880,6 +942,7 @@ class _ChatThreadPageState extends State<ChatThreadPage> with WidgetsBindingObse
           _Composer(
             controller: _input,
             sending: _sending,
+            workingLabel: _runStart == null ? null : _clock(DateTime.now().difference(_runStart!)),
             modelName: _hasModel ? _modelLabel : null,
             modelReady: _hasModel,
             onPickModel: _pickModel,
@@ -1609,6 +1672,7 @@ class _ThinkingBlockState extends State<_ThinkingBlock> {
 class _Composer extends StatefulWidget {
   final TextEditingController controller;
   final bool sending;
+  final String? workingLabel;
   final String? modelName;
   final bool modelReady;
   final VoidCallback onPickModel;
@@ -1618,6 +1682,7 @@ class _Composer extends StatefulWidget {
   const _Composer({
     required this.controller,
     required this.sending,
+    this.workingLabel,
     required this.modelName,
     required this.modelReady,
     required this.onPickModel,
@@ -1740,7 +1805,7 @@ class _ComposerState extends State<_Composer> {
   }
 
   Widget _stopButton([double size = 40]) {
-    return Container(
+    final btn = Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
@@ -1753,6 +1818,24 @@ class _ComposerState extends State<_Composer> {
         padding: EdgeInsets.zero,
         icon: const Icon(Icons.stop_rounded, size: 20, color: StudioColors.danger),
       ),
+    );
+    final label = widget.workingLabel;
+    if (label == null) return btn;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+            fontFeatures: const [FontFeature.tabularFigures()],
+            color: StudioColors.danger.withValues(alpha: 0.85),
+          ),
+        ),
+        const SizedBox(width: 8),
+        btn,
+      ],
     );
   }
 
