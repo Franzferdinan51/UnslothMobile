@@ -21,7 +21,10 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
   bool _loading = true;
   String? _error;
   String _filter = '';
-  bool _showArchived = false;
+  /// 0 = all chats, 1 = active only, 2 = archived only.
+  /// Studio auto-archives threads when it folds them into chat memory, so the
+  /// default list shows everything — otherwise threads look like they vanished.
+  int _scope = 0;
   final _searchController = TextEditingController();
 
   @override
@@ -278,11 +281,24 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(
-                    t.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5),
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          t.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5),
+                        ),
+                      ),
+                      if (t.archived) ...[
+                        const SizedBox(width: 6),
+                        Tooltip(
+                          message: 'Archived (Studio folds older chats into memory)',
+                          child: Icon(Icons.archive_outlined, size: 14, color: scheme.onSurface.withValues(alpha: 0.45)),
+                        ),
+                      ],
+                    ],
                   ),
                   const SizedBox(height: 4),
                   Row(
@@ -342,7 +358,8 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
     final loaded = _models.where((m) => m.loaded).toList();
     final archivedCount = _threads.where((t) => t.archived).length;
     final shown = _threads.where((t) {
-      if (t.archived != _showArchived) return false;
+      if (_scope == 1 && t.archived) return false;
+      if (_scope == 2 && !t.archived) return false;
       if (_filter.trim().isEmpty) return true;
       return t.title.toLowerCase().contains(_filter.toLowerCase());
     }).toList();
@@ -353,17 +370,18 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
     }
 
     final activeCount = _threads.where((t) => !t.archived).length;
+    final total = _threads.length;
     final String subtitle;
     if (_loading) {
       subtitle = 'Loading chats…';
     } else if (offline) {
-      subtitle = activeCount == 0 ? 'Offline' : '$activeCount conversations · offline';
-    } else if (activeCount == 0) {
-      subtitle = archivedCount > 0 ? 'No active chats · $archivedCount archived' : 'Your Studio chats';
-    } else if (activeCount == 1) {
-      subtitle = '1 conversation';
+      subtitle = total == 0 ? 'Offline' : '$total saved · offline';
+    } else if (total == 0) {
+      subtitle = 'Your Studio chats';
     } else {
-      subtitle = '$activeCount conversations';
+      final parts = <String>['$total ${total == 1 ? 'conversation' : 'conversations'}'];
+      if (archivedCount > 0) parts.add('$archivedCount archived');
+      subtitle = parts.join(' · ');
     }
 
     return Scaffold(
@@ -491,17 +509,26 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
                 ),
               ),
               const SizedBox(height: 12),
-              SegmentedButton<bool>(
+              SegmentedButton<int>(
                 segments: [
-                  const ButtonSegment(value: false, label: Text('Active'), icon: Icon(Icons.forum_outlined, size: 15)),
                   ButtonSegment(
-                    value: true,
+                    value: 0,
+                    label: Text('All (${_threads.length})'),
+                    icon: const Icon(Icons.all_inbox_outlined, size: 15),
+                  ),
+                  ButtonSegment(
+                    value: 1,
+                    label: Text('Active ($activeCount)'),
+                    icon: const Icon(Icons.forum_outlined, size: 15),
+                  ),
+                  ButtonSegment(
+                    value: 2,
                     label: Text(archivedCount > 0 ? 'Archived ($archivedCount)' : 'Archived'),
                     icon: const Icon(Icons.archive_outlined, size: 15),
                   ),
                 ],
-                selected: {_showArchived},
-                onSelectionChanged: (v) => setState(() => _showArchived = v.first),
+                selected: {_scope},
+                onSelectionChanged: (v) => setState(() => _scope = v.first),
               ),
               if (_loading)
                 const Padding(
@@ -547,8 +574,8 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
                   )
                 else
                   EmptyState(
-                    icon: _showArchived ? Icons.archive_outlined : Icons.forum_rounded,
-                    title: _showArchived ? 'No archived chats' : 'No active chats',
+                    icon: _scope == 2 ? Icons.archive_outlined : Icons.forum_rounded,
+                    title: _scope == 2 ? 'No archived chats' : 'No active chats',
                   )
               else
                 for (final entry in groups.entries) ...[
