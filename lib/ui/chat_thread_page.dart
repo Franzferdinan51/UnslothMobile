@@ -14,6 +14,7 @@ import '../core/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
 import '../widgets/genui.dart';
+import 'glass.dart';
 import '../widgets/model_picker.dart';
 import 'chat_tools_sheet.dart';
 
@@ -95,6 +96,17 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
       } else if (tid.isNotEmpty) {
         active = models.where((m) => m.id == tid).firstOrNull;
       }
+      // A brand-new chat starts on the model the user last picked.
+      if (_thread == null && ext == null && active == null) {
+        final last = context.read<AppState>().lastModelId;
+        final lp = ExternalModel.tryParse(last);
+        if (lp != null) {
+          final p = providers.where((p) => p.id == lp.providerId).firstOrNull;
+          ext = p == null ? lp : lp.withProvider(p);
+        } else if (last.isNotEmpty) {
+          active = models.where((m) => m.id == last).firstOrNull;
+        }
+      }
       if (ext == null) active ??= (loaded.isEmpty ? null : loaded.first);
       if (!mounted) return;
       setState(() {
@@ -140,6 +152,7 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
       _external = c.external;
       _active = c.local;
     });
+    context.read<AppState>().rememberModel(c.id);
     // Keep the thread's model in sync so it reopens on the same model in Studio too.
     final t = _thread;
     if (t != null) {
@@ -867,16 +880,26 @@ class _MessageBubble extends StatelessWidget {
           child: ConstrainedBox(
             constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.78),
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
               decoration: BoxDecoration(
-                color: scheme.primary.withValues(alpha: context.isDark ? 0.24 : 0.16),
                 borderRadius: const BorderRadius.only(
-                  topLeft: Radius.circular(20),
-                  topRight: Radius.circular(20),
-                  bottomLeft: Radius.circular(20),
-                  bottomRight: Radius.circular(6),
+                  topLeft: Radius.circular(22),
+                  topRight: Radius.circular(22),
+                  bottomLeft: Radius.circular(22),
+                  bottomRight: Radius.circular(8),
                 ),
-                border: Border.all(color: scheme.primary.withValues(alpha: 0.25)),
+                border: Border.all(color: scheme.primary.withValues(alpha: 0.30)),
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    Color.alphaBlend(Colors.white.withValues(alpha: context.isDark ? 0.14 : 0.30), scheme.primary.withValues(alpha: context.isDark ? 0.30 : 0.20)),
+                    Color.alphaBlend(Colors.white.withValues(alpha: 0.02), scheme.primary.withValues(alpha: context.isDark ? 0.20 : 0.12)),
+                  ],
+                ),
+                boxShadow: [
+                  BoxShadow(color: scheme.primary.withValues(alpha: 0.18), blurRadius: 14, offset: const Offset(0, 5)),
+                ],
               ),
               child: SelectableText(
                 message.text,
@@ -912,7 +935,12 @@ class _MessageBubble extends StatelessWidget {
                 if (text.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 2),
-                    child: GenUiRichText(
+                    child: GlassSurface(
+                      radius: 20,
+                      blur: 16,
+                      tint: 0.55,
+                      padding: const EdgeInsets.fromLTRB(13, 10, 13, 10),
+                      child: GenUiRichText(
                       data: text,
                       selectable: true,
                       onPrompt: onPrompt,
@@ -942,6 +970,7 @@ class _MessageBubble extends StatelessWidget {
                         horizontalRuleDecoration: BoxDecoration(color: scheme.outlineVariant),
                         listBullet: const TextStyle(fontSize: 14.5, height: 1.55),
                       ),
+                    ),
                     ),
                   )
                 else if (message.streaming && !suppressWait && (reasoning.isEmpty || !showThinking))
@@ -1133,13 +1162,12 @@ class _ToolTraceState extends State<_ToolTrace> {
               child: InkWell(
                 borderRadius: BorderRadius.circular(10),
                 onTap: result.isEmpty ? null : () => setState(() => _open.contains(i) ? _open.remove(i) : _open.add(i)),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
-                  decoration: BoxDecoration(
-                    color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.5)),
-                  ),
+                child: GlassSurface(
+                  radius: 16,
+                  blur: 16,
+                  tint: 0.42,
+                  shadow: false,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -1394,6 +1422,28 @@ class _ComposerState extends State<_Composer> {
     final view = View.of(context);
     final keyboard = view.viewInsets.bottom / view.devicePixelRatio;
     final compact = (MediaQuery.sizeOf(context).height - keyboard) < 400;
+    final column = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: compact
+          ? [_compactRow(context, scheme)]
+          : [
+              _modelRow(scheme),
+              const SizedBox(height: 2),
+              _inputRow(context, scheme),
+            ],
+    );
+    if (isGlassPlatform) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
+        child: GlassSurface(
+          radius: 26,
+          blur: 30,
+          tint: 0.74,
+          padding: EdgeInsets.fromLTRB(12, compact ? 4 : 7, 12, compact ? 4 : 7),
+          child: SafeArea(top: false, child: column),
+        ),
+      );
+    }
     return Container(
       decoration: BoxDecoration(
         color: scheme.surfaceContainer,
@@ -1405,19 +1455,7 @@ class _ComposerState extends State<_Composer> {
         12,
         (compact ? 4 : 8) + MediaQuery.of(context).viewPadding.bottom * 0.2,
       ),
-      child: SafeArea(
-        top: false,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: compact
-              ? [_compactRow(context, scheme)]
-              : [
-                  _modelRow(scheme),
-                  const SizedBox(height: 2),
-                  _inputRow(context, scheme),
-                ],
-        ),
-      ),
+      child: SafeArea(top: false, child: column),
     );
   }
 
@@ -1527,7 +1565,9 @@ class _ComposerState extends State<_Composer> {
       decoration: InputDecoration(
         hintText: 'Message the model…',
         filled: true,
-        fillColor: scheme.surfaceContainer,
+        fillColor: isGlassPlatform
+            ? Colors.white.withValues(alpha: context.isDark ? 0.07 : 0.32)
+            : scheme.surfaceContainer,
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(22),
           borderSide: BorderSide(color: scheme.outlineVariant),
@@ -1548,17 +1588,30 @@ class _ComposerState extends State<_Composer> {
   Widget _sendButton(double size) {
     final scheme = context.colors;
     if (widget.sending) return _stopButton(size);
-    return SizedBox(
+    return Container(
       width: size,
       height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color.lerp(scheme.primary, Colors.white, 0.22)!, scheme.primary],
+        ),
+        boxShadow: [
+          BoxShadow(color: scheme.primary.withValues(alpha: 0.45), blurRadius: 14, offset: const Offset(0, 5)),
+        ],
+      ),
       child: FilledButton(
         onPressed: widget.onSend,
         style: FilledButton.styleFrom(
           padding: EdgeInsets.zero,
-          backgroundColor: scheme.primary,
+          backgroundColor: Colors.transparent,
           foregroundColor: scheme.onPrimary,
           shape: const CircleBorder(),
           minimumSize: Size(size, size),
+          elevation: 0,
+          shadowColor: Colors.transparent,
         ),
         child: Icon(Icons.arrow_upward_rounded, size: 20),
       ),

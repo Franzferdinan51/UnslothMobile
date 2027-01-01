@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
+import '../ui/glass.dart';
 
 /// The Unsloth Studio mark — the official sloth logo tile.
 class StudioMark extends StatelessWidget {
@@ -56,6 +57,14 @@ class StatusPill extends StatelessWidget {
         color: color.withValues(alpha: 0.13),
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: color.withValues(alpha: 0.3)),
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            Colors.white.withValues(alpha: context.isDark ? 0.07 : 0.28),
+            color.withValues(alpha: 0.06),
+          ],
+        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -138,17 +147,37 @@ class StudioCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = context.colors;
+    final r = BorderRadius.circular(20);
+    if (isGlassPlatform) {
+      return GlassSurface(
+        radius: 20,
+        blur: 18,
+        tint: 0.55,
+        color: color,
+        onTap: onTap,
+        border: borderColor == null ? null : Border.all(color: borderColor!),
+        child: Padding(padding: padding, child: child),
+      );
+    }
     return Material(
       color: color ?? scheme.surfaceContainer,
-      borderRadius: BorderRadius.circular(16),
+      borderRadius: r,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: r,
         child: Container(
           padding: padding,
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: r,
             border: Border.all(color: borderColor ?? scheme.outlineVariant),
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.center,
+              colors: [
+                Colors.white.withValues(alpha: context.isDark ? 0.05 : 0.32),
+                Colors.white.withValues(alpha: 0),
+              ],
+            ),
           ),
           child: child,
         ),
@@ -571,14 +600,28 @@ Future<T?> showStudioSheet<T>({
   /// Only for Column-based sheets — not sheets that rely on Expanded/ListView.
   bool scroll = false,
 }) {
+  Widget body(BuildContext ctx) => Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
+        child: scroll ? SingleChildScrollView(child: builder(ctx)) : builder(ctx),
+      );
   return showModalBottomSheet<T>(
     context: context,
     isScrollControlled: isScrollControlled,
     useSafeArea: true,
-    builder: (ctx) => Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
-      child: scroll ? SingleChildScrollView(child: builder(ctx)) : builder(ctx),
-    ),
+    backgroundColor: isGlassPlatform ? Colors.transparent : null,
+    elevation: isGlassPlatform ? 0 : null,
+    builder: (ctx) {
+      if (!isGlassPlatform) return body(ctx);
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+        child: GlassSurface(
+          radius: 30,
+          blur: 34,
+          tint: 0.82,
+          child: body(ctx),
+        ),
+      );
+    },
   );
 }
 

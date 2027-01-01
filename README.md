@@ -13,7 +13,13 @@ A native Flutter client (iOS + Android) for Unsloth Studio — talk to the Studi
 - **Train** — datasets and training runs.
 - **Monitor** — host system metrics.
 - **Settings** — Studio's real colour palettes (29), thinking/reasoning options, advanced settings.
+- **Polish** — chat Allow/Deny cards for paused tools, working Stop (cancels the run server-side), new chats start on your last-used model, active-only chat counts.
 - Works over loopback via `adb reverse`, LAN, Tailscale or any tunnel URL.
+
+## Platforms & branches
+
+- `main` — iOS: Liquid Glass surfaces (blurred translucent cards, bubbles, floating tab bar and composer over a soft ambient backdrop) with glossy controls.
+- `android` — Android: Studio's flat palette with light gloss, bubbly radii and lifted primary buttons.
 
 ## Requirements
 

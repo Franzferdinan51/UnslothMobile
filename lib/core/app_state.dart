@@ -125,6 +125,12 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Remembers the last model the user picked so a fresh chat starts on it.
+  String get lastModelId => _prefs?.getString('last_model_id') ?? '';
+  Future<void> rememberModel(String id) async {
+    if (id.isNotEmpty) await _prefs?.setString('last_model_id', id);
+  }
+
   Future<void> setPalette(StudioPalette p) async {
     palette = p;
     await _prefs?.setString(_kPalette, p.id);

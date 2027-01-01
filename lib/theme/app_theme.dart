@@ -547,6 +547,7 @@ Color _mix(Color a, Color b, double t) => Color.lerp(a, b, t)!;
 ThemeData buildStudioTheme({
   required Brightness brightness,
   required StudioPalette palette,
+  bool glass = false,
 }) {
   final dark = brightness == Brightness.dark;
 
@@ -581,7 +582,7 @@ ThemeData buildStudioTheme({
     useMaterial3: true,
     brightness: brightness,
     colorScheme: scheme,
-    scaffoldBackgroundColor: bg,
+    scaffoldBackgroundColor: glass ? Colors.transparent : bg,
     fontFamily: 'Hellix',
     fontFamilyFallback: const ['Roboto', 'Helvetica', 'Arial'],
     splashFactory: InkSparkle.splashFactory,
@@ -591,10 +592,10 @@ ThemeData buildStudioTheme({
 
   return base.copyWith(
     appBarTheme: AppBarTheme(
-      backgroundColor: bg,
+      backgroundColor: glass ? Colors.transparent : bg,
       surfaceTintColor: Colors.transparent,
       elevation: 0,
-      scrolledUnderElevation: 0.5,
+      scrolledUnderElevation: 0,
       centerTitle: false,
       titleTextStyle: TextStyle(
         fontSize: 19,
@@ -608,7 +609,7 @@ ThemeData buildStudioTheme({
       color: surface,
       margin: EdgeInsets.zero,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(20),
         side: BorderSide(color: scheme.outlineVariant),
       ),
     ),
@@ -619,15 +620,15 @@ ThemeData buildStudioTheme({
       hintStyle: TextStyle(color: fg.withValues(alpha: 0.42)),
       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(15),
         borderSide: BorderSide(color: scheme.outlineVariant),
       ),
       enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(15),
         borderSide: BorderSide(color: scheme.outlineVariant),
       ),
       focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(15),
         borderSide: BorderSide(color: primary, width: 1.6),
       ),
     ),
@@ -635,7 +636,9 @@ ThemeData buildStudioTheme({
       style: FilledButton.styleFrom(
         minimumSize: const Size(0, 46),
         foregroundColor: onPrimary,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        elevation: 1.2,
+        shadowColor: primary.withValues(alpha: 0.45),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
         textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
       ),
     ),
@@ -643,7 +646,7 @@ ThemeData buildStudioTheme({
       style: OutlinedButton.styleFrom(
         minimumSize: const Size(0, 44),
         side: BorderSide(color: scheme.outlineVariant),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
         textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
       ),
     ),
@@ -655,7 +658,7 @@ ThemeData buildStudioTheme({
     chipTheme: ChipThemeData(
       backgroundColor: _mix(surface, fg, dark ? 0.04 : 0.02),
       side: BorderSide(color: scheme.outlineVariant),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
       labelStyle: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: fg),
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 0),
     ),
@@ -687,17 +690,17 @@ ThemeData buildStudioTheme({
       insetPadding: const EdgeInsets.all(12),
     ),
     bottomSheetTheme: BottomSheetThemeData(
-      backgroundColor: _mix(bg, surface, 0.6),
+      backgroundColor: glass ? Colors.transparent : _mix(bg, surface, 0.6),
       surfaceTintColor: Colors.transparent,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(30)),
       ),
       showDragHandle: true,
     ),
     dialogTheme: DialogThemeData(
       backgroundColor: surface,
       surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
     ),
     listTileTheme: ListTileThemeData(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),

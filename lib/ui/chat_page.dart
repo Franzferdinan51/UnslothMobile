@@ -316,17 +316,18 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
       groups.putIfAbsent(_dayGroup(t.updatedAtDate), () => []).add(t);
     }
 
+    final activeCount = _threads.where((t) => !t.archived).length;
     final String subtitle;
     if (_loading) {
       subtitle = 'Loading chats…';
     } else if (offline) {
-      subtitle = _threads.isEmpty ? 'Offline' : '${_threads.length} conversations · offline';
-    } else if (_threads.isEmpty) {
-      subtitle = 'Your Studio chats';
-    } else if (_threads.length == 1) {
+      subtitle = activeCount == 0 ? 'Offline' : '$activeCount conversations · offline';
+    } else if (activeCount == 0) {
+      subtitle = archivedCount > 0 ? 'No active chats · $archivedCount archived' : 'Your Studio chats';
+    } else if (activeCount == 1) {
       subtitle = '1 conversation';
     } else {
-      subtitle = '${_threads.length} conversations';
+      subtitle = '$activeCount conversations';
     }
 
     return Scaffold(

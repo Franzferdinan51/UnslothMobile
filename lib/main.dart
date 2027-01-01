@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import 'core/app_state.dart';
 import 'theme/app_theme.dart';
+import 'ui/glass.dart';
 import 'ui/home_shell.dart';
 import 'ui/pairing_page.dart';
 import 'widgets/common.dart';
@@ -34,8 +35,9 @@ class UnslothApp extends StatelessWidget {
       title: 'Unsloth Studio',
       debugShowCheckedModeBanner: false,
       themeMode: app.themeMode,
-      theme: buildStudioTheme(brightness: Brightness.light, palette: app.palette),
-      darkTheme: buildStudioTheme(brightness: Brightness.dark, palette: app.palette),
+      theme: buildStudioTheme(brightness: Brightness.light, palette: app.palette, glass: isGlassPlatform),
+      darkTheme: buildStudioTheme(brightness: Brightness.dark, palette: app.palette, glass: isGlassPlatform),
+      builder: (context, child) => AmbientBackdrop(child: child ?? const SizedBox.shrink()),
       home: !app.ready
           ? const _Splash()
           : (app.connected && app.api != null ? const HomeShell() : const PairingPage()),
