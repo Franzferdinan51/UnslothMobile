@@ -188,7 +188,7 @@ class _PairingPageState extends State<PairingPage> {
                     textInputAction: TextInputAction.next,
                     decoration: const InputDecoration(
                       labelText: 'Server address',
-                      hintText: '100.68.208.113:8888',
+                      hintText: '100.x.x.x:8888 or 192.168.1.50:8888',
                       prefixIcon: Icon(Icons.dns_rounded, size: 20),
                     ),
                   ),

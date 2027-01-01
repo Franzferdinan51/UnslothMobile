@@ -1,17 +1,59 @@
-# unsloth_studio
+# Unsloth Studio Mobile
 
-A new Flutter project.
+A native Flutter client (iOS + Android) for Unsloth Studio — talk to the Studio server running on your own machine over Tailscale, LAN or a tunnel. Built as real native widgets on Unsloth Studio's design language, not a WebView wrapper.
 
-## Getting Started
+## Features
 
-This project is a starting point for a Flutter application.
+- **Pairing** — address + API key or password, or scan a pairing QR code (`unsloth://pair?url=…&key=…&name=…`). Saved servers reconnect automatically; keys are stored in the iOS Keychain / Android Keystore.
+- **Chat** — streaming replies with reasoning blocks, markdown, code blocks, stop/regenerate, per-chat tool and sampling options.
+- **Tools in chat** — web search, code execution, image generation, knowledge search and deep research toggle on by default; live tool cards show what ran (arguments, spinner → check, tap to expand the result) and the reply continues after the tool call.
+- **GenUI cards** — optional system prompt renders fenced `genui` blocks as stat tiles, progress bars, lists, chips, key-values, tables and callouts.
+- **Create / Media studio** — Images and Video generation + galleries (in-app video player), Audio TTS/STT and recent clips, Translate with streaming.
+- **Models** — local models (load/unload, GGUF variants) and external providers, model picker sheet.
+- **Train** — datasets and training runs.
+- **Monitor** — host system metrics.
+- **Settings** — Studio's real colour palettes (29), thinking/reasoning options, advanced settings.
+- Works over loopback via `adb reverse`, LAN, Tailscale or any tunnel URL.
 
-A few resources to get you started if this is your first Flutter project:
+## Requirements
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+- Flutter 3.47+ (Dart 3)
+- A reachable Unsloth Studio server (`http://<host>:8888`)
+- An API key from Studio → Settings → API keys
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+## Build
+
+```bash
+flutter pub get
+
+# Android
+flutter build apk --debug          # or --release with your own signing config
+
+# iOS (set your own team / bundle id in ios/Runner.xcodeproj first)
+flutter build ios --release
+```
+
+`android/app/build.gradle*` and `ios/Runner.xcodeproj/project.pbxproj` ship with the author's bundle id / team — change them to yours before building.
+
+## Test
+
+```bash
+flutter test
+```
+
+## Project layout
+
+```
+lib/
+  core/      api_client.dart, app_state.dart, chat_options.dart, models.dart
+  theme/     app_theme.dart (Studio palettes + Hellix font)
+  ui/        home_shell, chat_page, chat_thread_page, models_page, train_page,
+             create_page (+ images/video/audio/translate), system_page, settings_*,
+             explore_page, pairing_page, chat_tools_sheet
+  widgets/   common.dart, genui.dart
+```
+
+## Notes
+
+- Cleartext HTTP is allowed on both platforms so a plain `http://…:8888` server works on a trusted network. Use a tunnel or TLS for anything public.
+- No credentials or tokens are stored in this repository.
