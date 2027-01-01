@@ -317,11 +317,20 @@ class ChatRun extends ChangeNotifier with WidgetsBindingObserver {
       cut--;
     }
     final history = messages.sublist(0, cut < 0 ? 0 : cut);
-    final payload = <Map<String, String>>[];
+    // Carry every message's full content: plain text messages as a string,
+    // messages with photos / files / audio / video as multimodal parts via
+    // ChatMessage.inferenceContent() (image_url data URLs, inline text for
+    // text files, input_document / input_audio parts). Dropping media here is
+    // what made the model say it saw no attachment.
+    final payload = <Map<String, dynamic>>[];
     for (final m in history) {
-      final body = m.text.trim();
-      if (body.isEmpty) continue;
-      payload.add({'role': m.role, 'content': body});
+      final content = m.inferenceContent();
+      if (content is String) {
+        if (content.trim().isEmpty) continue;
+      } else if (content is List) {
+        if (content.isEmpty) continue;
+      }
+      payload.add({'role': m.role, 'content': content});
     }
     Object? streamErr;
 
