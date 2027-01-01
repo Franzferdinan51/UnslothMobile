@@ -434,6 +434,9 @@ class ChatMessage {
   static String _localImageValue(String url) =>
       url.startsWith('data:') && url.length > 250000 ? '' : url;
 
+  /// Public wrapper around the per-part payload builder.
+  static List<Map<String, dynamic>> inferencePartsFor(ChatPart p) => _inferencePartsFor(p);
+
   /// One multimodal content part for a media part, or null when the payload
   /// is a placeholder (blanked in the local archive).
   static List<Map<String, dynamic>> _inferencePartsFor(ChatPart p) {

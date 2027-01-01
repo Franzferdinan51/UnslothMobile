@@ -1,3 +1,4 @@
+import AVFoundation
 import Flutter
 import UIKit
 import UserNotifications
@@ -6,6 +7,7 @@ import UserNotifications
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private var bgTask: UIBackgroundTaskIdentifier = .invalid
   private var bgChannel: FlutterMethodChannel?
+  private var videoChannel: FlutterMethodChannel?
   private var bgNoticeId: Int = 0x554E02
 
   override func application(
@@ -39,6 +41,53 @@ import UserNotifications
       }
       bgChannel = channel
     }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "UnslothVideoFrames") {
+      let channel = FlutterMethodChannel(
+        name: "com.duckets.unsloth/video_frames", binaryMessenger: registrar.messenger())
+      channel.setMethodCallHandler { call, result in
+        guard call.method == "extractFrames" else {
+          result(FlutterMethodNotImplemented)
+          return
+        }
+        let args = call.arguments as? [String: Any]
+        let path = args?["path"] as? String ?? ""
+        let count = args?["count"] as? Int ?? 6
+        let maxHeight = args?["maxHeight"] as? Int ?? 512
+        DispatchQueue.global(qos: .userInitiated).async {
+          let out = AppDelegate.extractVideoFrames(path: path, count: count, maxHeight: maxHeight)
+          DispatchQueue.main.async { result(out) }
+        }
+      }
+      videoChannel = channel
+    }
+  }
+
+  /// Samples up to `count` JPEG frames evenly across a video (AVAssetImageGenerator).
+  /// Returns {durationMs, frames: [Data]} or nil when nothing could be decoded.
+  private static func extractVideoFrames(path: String, count: Int, maxHeight: Int) -> [String: Any]? {
+    if path.isEmpty { return nil }
+    let asset = AVURLAsset(url: URL(fileURLWithPath: path))
+    let durSec = CMTimeGetSeconds(asset.duration)
+    let durMs = (durSec.isFinite && durSec > 0) ? Int(durSec * 1000.0) : 0
+    let gen = AVAssetImageGenerator(asset: asset)
+    gen.appliesPreferredTrackTransform = true
+    gen.maximumSize = CGSize(width: maxHeight * 2, height: maxHeight)
+    gen.requestedTimeToleranceBefore = CMTime(seconds: 0.5, preferredTimescale: 600)
+    gen.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
+    let n: Int
+    if durMs <= 0 { n = 1 } else if durMs < 2500 { n = 2 } else { n = count }
+    var frames: [FlutterStandardTypedData] = []
+    for i in 0..<n {
+      let t: Double = n == 1 ? 0 : Double(max(durMs - 120, 0)) * Double(i) / Double(n - 1) / 1000.0
+      let time = CMTime(seconds: t, preferredTimescale: 600)
+      if let cg = try? gen.copyCGImage(at: time, actualTime: nil) {
+        if let data = UIImage(cgImage: cg).jpegData(compressionQuality: 0.8) {
+          frames.append(FlutterStandardTypedData(bytes: data))
+        }
+      }
+    }
+    if frames.isEmpty { return nil }
+    return ["durationMs": durMs, "frames": frames]
   }
 
   /// Keeps the app (and the reply stream) alive for the OS grace period after

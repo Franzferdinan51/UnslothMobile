@@ -1,17 +1,20 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'api_client.dart';
 import 'app_state.dart';
+import 'chat_attachments.dart';
 import 'chat_options.dart';
 import 'follow_up_queue.dart';
 import 'models.dart';
 import 'reply_notifier.dart';
 import 'system_prompt.dart';
+import 'video_frames.dart';
 
 /// One live model turn for a chat thread.
 ///
@@ -323,8 +326,9 @@ class ChatRun extends ChangeNotifier with WidgetsBindingObserver {
     // text files, input_document / input_audio parts). Dropping media here is
     // what made the model say it saw no attachment.
     final payload = <Map<String, dynamic>>[];
+    final videoAsFrames = external != null;
     for (final m in history) {
-      final content = m.inferenceContent();
+      final content = await _contentForMessage(m, videoAsFrames: videoAsFrames);
       if (content is String) {
         if (content.trim().isEmpty) continue;
       } else if (content is List) {
@@ -780,4 +784,74 @@ class ChatRuns extends ChangeNotifier {
   }
 
   void stop(String threadId) => _runs[threadId]?.stop();
+}
+
+
+/// Content for one message. When the chat targets a provider-served model
+/// ([videoAsFrames]) a video attachment is converted into sampled still
+/// frames: OpenAI-compatible backends (LM Studio and the like, behind
+/// Studio's external provider) answer a `video_url` part with
+/// "Invalid 'content': 'content' objects must have a 'type' field that is
+/// either 'text' or 'image_url'". A vision model can still watch the clip as
+/// frames. Studio's own local engines keep the real `video_url` part.
+Future<dynamic> _contentForMessage(ChatMessage m, {required bool videoAsFrames}) async {
+  final hasVideo = m.parts.any((p) => p.type == 'video_url' && p.text.isNotEmpty);
+  if (!videoAsFrames || !hasVideo) return m.inferenceContent();
+  final txt = m.text.trim();
+  final out = <Map<String, dynamic>>[];
+  if (txt.isNotEmpty) out.add({'type': 'text', 'text': txt});
+  for (final p in m.parts.where((p) => p.isMedia && p.text.isNotEmpty)) {
+    if (p.type != 'video_url') {
+      out.addAll(ChatMessage.inferencePartsFor(p));
+      continue;
+    }
+    out.addAll(await _videoFrameParts(p));
+  }
+  if (out.length == 1 && txt.isNotEmpty) return txt;
+  return out;
+}
+
+Uint8List? _decodeDataUrl(String s) {
+  if (!s.startsWith('data:')) return null;
+  final i = s.indexOf(',');
+  if (i < 0) return null;
+  try {
+    return base64Decode(s.substring(i + 1));
+  } catch (_) {
+    return null;
+  }
+}
+
+/// A video part as model-readable content: a caption line naming the clip
+/// plus up to six JPEG frames as `image_url` data URLs. If the clip cannot be
+/// decoded here, a text note says so instead of sending a part the server
+/// would reject.
+Future<List<Map<String, dynamic>>> _videoFrameParts(ChatPart p) async {
+  final label = p.name ?? 'clip';
+  final size = p.sizeBytes == null ? '' : ' · ${formatAttachmentSize(p.sizeBytes!)}';
+  final bytes = _decodeDataUrl(p.text);
+  if (bytes != null) {
+    final vf = await videoFrameExtractor(bytes, mime: p.mime, name: p.name);
+    if (vf != null && vf.frames.isNotEmpty) {
+      final secs = vf.duration.inMilliseconds / 1000;
+      final dur = secs > 0 ? ' · ${secs.toStringAsFixed(1)}s' : '';
+      return [
+        {
+          'type': 'text',
+          'text': '[Video: $label$size$dur — ${vf.frames.length} frames sampled evenly through the clip]',
+        },
+        for (final f in vf.frames)
+          {
+            'type': 'image_url',
+            'image_url': {'url': 'data:image/jpeg;base64,${base64Encode(f)}'},
+          },
+      ];
+    }
+  }
+  return [
+    {
+      'type': 'text',
+      'text': '[Attached video: $label$size — it could not be decoded into frames on this device, so it was not sent. Tell the user.]',
+    }
+  ];
 }

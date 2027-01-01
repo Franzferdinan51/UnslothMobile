@@ -1,9 +1,12 @@
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:unsloth_studio/core/api_client.dart';
 import 'package:unsloth_studio/core/app_state.dart';
 import 'package:unsloth_studio/core/chat_options.dart';
 import 'package:unsloth_studio/core/models.dart';
+import 'package:unsloth_studio/core/video_frames.dart';
 
 /// Captures the `messages` payload the run actually sends to Studio.
 class CaptureApi extends StudioApi {
@@ -53,7 +56,7 @@ class CaptureApi extends StudioApi {
 ChatThread _thread() =>
     ChatThread(id: '__LOCALID_att1', title: 'Attach', modelId: 'muse', createdAt: 1, updatedAt: 1);
 
-Future<List<Map<String, dynamic>>> _runWith(ChatMessage userMsg) async {
+Future<List<Map<String, dynamic>>> _runWith(ChatMessage userMsg, {ExternalModel? external}) async {
   final api = CaptureApi();
   final app = AppState();
   final msgs = [
@@ -67,6 +70,7 @@ Future<List<Map<String, dynamic>>> _runWith(ChatMessage userMsg) async {
     messages: msgs,
     opts: ChatOptions(),
     assistant: msgs.last,
+    external: external,
   );
   expect(run, isNotNull);
   for (var i = 0; i < 200 && app.runs.isWorking('__LOCALID_att1'); i++) {
@@ -119,5 +123,92 @@ void main() {
       parts: [ChatPart('text', 'hello')],
     ));
     expect(sent.last['content'], 'hello');
+  });
+
+
+  test('a video sent to a provider-served model travels as frames, not a rejected video_url part', () async {
+    final prev = videoFrameExtractor;
+    addTearDown(() => videoFrameExtractor = prev);
+    videoFrameExtractor = (bytes, {String? mime, String? name}) async => VideoFrames(
+          [Uint8List.fromList([1, 2, 3]), Uint8List.fromList([4, 5, 6])],
+          const Duration(seconds: 6),
+        );
+
+    final video = ChatPart(
+      'video_url',
+      'data:video/mp4;base64,${'B' * 64}',
+      name: 'clip.mp4',
+      mime: 'video/mp4',
+      sizeBytes: 48,
+    );
+    final sent = await _runWith(
+      ChatMessage(id: 'u1', role: 'user', parts: [ChatPart('text', 'Summarize this video'), video]),
+      external: const ExternalModel(
+        providerId: 'p1',
+        providerType: 'custom',
+        providerName: 'LM Studio',
+        providerBaseUrl: 'http://127.0.0.1:1234/v1',
+        model: 'muse-glimmer-1.5-30b-splash',
+      ),
+    );
+    final content = sent.last['content'] as List;
+    expect(content.any((p) => (p as Map)['type'] == 'video_url'), isFalse);
+    final note = content.firstWhere(
+        (p) => (p as Map)['type'] == 'text' && (p['text'] as String).startsWith('[Video:')) as Map;
+    expect(note['text'], contains('[Video: clip.mp4'));
+    expect(note['text'], contains('2 frames sampled'));
+    expect(note['text'], contains('6.0s'));
+    final imgs = content.where((p) => (p as Map)['type'] == 'image_url').toList();
+    expect(imgs.length, 2);
+    expect(((imgs.first as Map)['image_url'] as Map)['url'], startsWith('data:image/jpeg;base64,'));
+  });
+
+  test('a video sent to a local Studio model keeps its video_url part', () async {
+    final prev = videoFrameExtractor;
+    addTearDown(() => videoFrameExtractor = prev);
+    var called = false;
+    videoFrameExtractor = (bytes, {String? mime, String? name}) async {
+      called = true;
+      return null;
+    };
+    final video = ChatPart(
+      'video_url',
+      'data:video/mp4;base64,${'B' * 16}',
+      name: 'clip.mp4',
+      mime: 'video/mp4',
+      sizeBytes: 12,
+    );
+    final sent = await _runWith(ChatMessage(id: 'u1', role: 'user', parts: [video]));
+    final content = sent.last['content'] as List;
+    expect((content.first as Map)['type'], 'video_url');
+    expect(called, isFalse);
+  });
+
+  test('an undecodable video degrades to a text note instead of a 400', () async {
+    final prev = videoFrameExtractor;
+    addTearDown(() => videoFrameExtractor = prev);
+    videoFrameExtractor = (bytes, {String? mime, String? name}) async => null;
+    final video = ChatPart(
+      'video_url',
+      'data:video/mp4;base64,${'B' * 16}',
+      name: 'clip.mp4',
+      mime: 'video/mp4',
+      sizeBytes: 12,
+    );
+    final sent = await _runWith(
+      ChatMessage(id: 'u1', role: 'user', parts: [ChatPart('text', 'watch this'), video]),
+      external: const ExternalModel(
+        providerId: 'p1',
+        providerType: 'custom',
+        providerName: 'LM Studio',
+        providerBaseUrl: 'http://127.0.0.1:1234/v1',
+        model: 'muse-glimmer-1.5-30b-splash',
+      ),
+    );
+    final content = sent.last['content'] as List;
+    expect(content.any((p) => (p as Map)['type'] == 'video_url'), isFalse);
+    final note = content.last as Map;
+    expect(note['type'], 'text');
+    expect(note['text'], contains('could not be decoded'));
   });
 }

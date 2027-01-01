@@ -64,6 +64,9 @@ lib/
 
 ## Changelog
 
+### 1.0.10+11
+- Videos now work on provider-served models (LM Studio and other OpenAI-compatible backends). Those endpoints reject a `video_url` content part ("content objects must have a 'type' field that is either 'text' or 'image_url'"), so a clip is sampled into up to six JPEG frames (native MediaMetadataRetriever / AVAssetImageGenerator over the `com.duckets.unsloth/video_frames` channel) and sent as `image_url` parts with a `[Video: name · size · duration — N frames …]` caption. Studio's own local engines still receive the real `video_url` part; a clip that cannot be decoded degrades to a text note instead of a 400.
+
 ### 1.0.9+10
 - The paperclip "Add to chat" sheet (and the document viewer sheet) now use the shared `showStudioSheet` panel, so on iOS they sit on a mostly-opaque glass surface with the drag handle instead of a see-through modal over the chat.
 
