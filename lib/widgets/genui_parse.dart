@@ -1,0 +1,271 @@
+import 'dart:convert';
+
+/// System-prompt snippet that teaches a model the ```genui block schema.
+/// Extends the Hermes GenUI / lm-mini-chat block set (stats, progress, list,
+/// chips, callout, keyvalue, table, actions) with charts, tabs, cards, steps,
+/// checklists, timelines, links, quotes, images and code — all rendered natively.
+const String genUiSystemPrompt =
+    'When a visual summary helps, you may include a fenced code block tagged '
+    'genui containing one JSON object (no markdown inside values):\n'
+    '```genui\n'
+    '{"title":"...","subtitle":"...","sections":[ ... ],"actions":[{"label":"...","prompt":"..."},{"label":"Open ...","url":"https://..."}]}\n'
+    '```\n'
+    'Section objects (each has "type"):\n'
+    '- {"type":"stats","items":[{"label":"...","value":"...","delta":"+2%"}]}\n'
+    '- {"type":"progress","items":[{"label":"...","value":72,"max":100,"unit":"%"}]}\n'
+    '- {"type":"chart","kind":"bar|line|area","title":"...","labels":["Jan","Feb"],"values":[1,2,3],"unit":"\$"} '
+    '— multi-series: "series":[{"name":"A","values":[..]},{"name":"B","values":[..]}]\n'
+    '- {"type":"table","headers":["A","B"],"rows":[["1","2"],["3","4"]]}\n'
+    '- {"type":"list","title":"...","items":["..."]}\n'
+    '- {"type":"checklist","items":[{"text":"...","checked":true}]}\n'
+    '- {"type":"steps","items":[{"title":"...","detail":"...","status":"done|running|pending|failed"}]}\n'
+    '- {"type":"timeline","items":[{"time":"09:00","title":"...","text":"..."}]}\n'
+    '- {"type":"cards","items":[{"title":"...","text":"...","badge":"...","tone":"info|success|warning|error"}]}\n'
+    '- {"type":"keyvalue","items":[{"key":"...","value":"..."}]}\n'
+    '- {"type":"callout","tone":"info|success|warning|error","title":"...","text":"..."}\n'
+    '- {"type":"chips","items":["..."]}\n'
+    '- {"type":"links","items":[{"title":"...","url":"https://...","site":"..."}]}\n'
+    '- {"type":"quote","text":"...","by":"..."}\n'
+    '- {"type":"image","url":"https://...","caption":"..."}\n'
+    '- {"type":"code","language":"python","code":"..."}\n'
+    '- {"type":"tabs","tabs":[{"label":"...","sections":[ ...any section objects... ]}]}\n'
+    'Numbers must be numbers (not strings) in chart values and progress values. '
+    'Actions that open a website, profile, map, or file MUST use the "url" field '
+    '(an http/https link); actions that ask the assistant to do something next use "prompt". '
+    'Never put a URL in "prompt" and never ask the assistant to "view" something when the '
+    'user clicked an action with a url. Use a block only when it clearly improves the '
+    'answer; plain text is fine for simple replies.';
+
+/// One piece of an assistant message: markdown text, a GenUI block, or (while a
+/// reply is still streaming) a not-yet-closed GenUI block placeholder.
+class GenUiSegment {
+  final String? markdown;
+  final String? genUi;
+  final bool pending;
+  const GenUiSegment.markdown(this.markdown)
+      : genUi = null,
+        pending = false;
+  const GenUiSegment.genUi(this.genUi)
+      : markdown = null,
+        pending = false;
+  const GenUiSegment.pending()
+      : markdown = null,
+        genUi = null,
+        pending = true;
+  bool get isGenUi => genUi != null;
+}
+
+final RegExp _fenceOpen = RegExp(r'^(\s{0,3})(`{3,}|~{3,})\s*([^\s`]*)\s*$');
+
+bool _isGenUiInfo(String info) => info == 'genui' || info == 'genui-json' || info == 'ui';
+
+/// Splits [markdown] into markdown segments and ```genui fenced blocks.
+/// An unterminated genui fence is dropped when the reply is finished, and
+/// becomes a [GenUiSegment.pending] placeholder while [streaming] is true so
+/// the chat shows "building a visual…" instead of raw JSON.
+List<GenUiSegment> splitGenUi(String markdown, {bool streaming = false}) {
+  final lines = const LineSplitter().convert(markdown.replaceAll('\r\n', '\n'));
+  final out = <GenUiSegment>[];
+  final buf = <String>[];
+  String? fenceChar;
+  int fenceLen = 0;
+
+  void flush() {
+    final t = buf.join('\n').trim();
+    if (t.isNotEmpty) out.add(GenUiSegment.markdown(t));
+    buf.clear();
+  }
+
+  var i = 0;
+  while (i < lines.length) {
+    final line = lines[i];
+    if (fenceChar != null) {
+      // Inside an ordinary code fence: look for its closing line.
+      final closeRe = RegExp('^\\s*${RegExp.escape(fenceChar)}{$fenceLen,}\\s*\$');
+      if (closeRe.hasMatch(line)) fenceChar = null;
+      buf.add(line);
+      i++;
+      continue;
+    }
+    final m = _fenceOpen.firstMatch(line);
+    if (m != null) {
+      final fence = m.group(2)!;
+      final info = (m.group(3) ?? '').toLowerCase();
+      if (_isGenUiInfo(info)) {
+        final closeRe = RegExp('^\\s*${RegExp.escape(fence[0])}{${fence.length},}\\s*\$');
+        var end = i + 1;
+        while (end < lines.length && !closeRe.hasMatch(lines[end])) {
+          end++;
+        }
+        if (end >= lines.length) {
+          // Still streaming — hide the partial JSON behind a placeholder.
+          if (streaming) {
+            flush();
+            out.add(const GenUiSegment.pending());
+          }
+          i = lines.length;
+          break;
+        }
+        flush();
+        final body = lines.sublist(i + 1, end).join('\n').trim();
+        if (body.isNotEmpty) out.add(GenUiSegment.genUi(body));
+        i = end + 1;
+        continue;
+      }
+      // Ordinary code fence.
+      fenceChar = fence[0];
+      fenceLen = fence.length;
+      buf.add(line);
+      i++;
+      continue;
+    }
+    buf.add(line);
+    i++;
+  }
+  flush();
+  if (out.isEmpty) out.add(GenUiSegment.markdown(markdown));
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Tolerant readers
+// ---------------------------------------------------------------------------
+
+String? gstr(Map m, String k) {
+  final v = m[k];
+  if (v == null) return null;
+  if (v is String) return v;
+  if (v is num) return v == v.truncate() ? '${v.toInt()}' : '$v';
+  if (v is bool) return v ? 'true' : 'false';
+  return null;
+}
+
+double? gnum(Map m, String k) => _asNum(m[k]);
+
+double? _asNum(dynamic v) {
+  if (v is num) return v.toDouble();
+  if (v is String) return double.tryParse(v.trim());
+  return null;
+}
+
+List<Map> gmaps(dynamic v) => v is List ? v.whereType<Map>().toList() : const <Map>[];
+
+List<String> gstrings(dynamic v, {List<String> fallbackKeys = const []}) {
+  if (v is List) {
+    return [
+      for (final e in v)
+        if (e != null) '$e',
+    ];
+  }
+  return const <String>[];
+}
+
+/// Reads a numeric series out of either a plain list or a list of maps with a
+/// numeric field (e.g. {"label":"Jan","value":12}).
+List<double> gvalues(dynamic v) {
+  if (v is! List) return const <double>[];
+  final out = <double>[];
+  for (final e in v) {
+    if (e is num) {
+      out.add(e.toDouble());
+    } else if (e is String) {
+      final d = double.tryParse(e.replaceAll(RegExp(r'[^0-9eE+\-.]'), ''));
+      if (d != null) out.add(d);
+    } else if (e is Map) {
+      final d = _asNum(e['value']) ?? _asNum(e['y']) ?? _asNum(e['v']);
+      if (d != null) out.add(d);
+    }
+  }
+  return out;
+}
+
+/// Reads x labels out of a list, a list of maps with label/name/x fields.
+List<String> glabels(dynamic v) {
+  if (v is! List) return const <String>[];
+  final out = <String>[];
+  for (final e in v) {
+    if (e is Map) {
+      final s = e['label'] ?? e['name'] ?? e['x'] ?? e['time'] ?? e['date'];
+      out.add(s == null ? '' : '$s');
+    } else if (e != null) {
+      out.add('$e');
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Tolerant GenUI JSON decoding
+// ---------------------------------------------------------------------------
+
+final RegExp _trailingComma = RegExp(r',(\s*[}\]])');
+
+Map<String, dynamic>? decodeJsonTolerant(String source) {
+  dynamic parsed;
+  try {
+    parsed = jsonDecode(source);
+  } catch (_) {
+    parsed = null;
+  }
+  if (parsed == null) {
+    // Dig the outermost object/array out of surrounding prose.
+    final firstObj = source.indexOf('{');
+    final firstArr = source.indexOf('[');
+    int start = -1;
+    String? endCh;
+    if (firstObj >= 0 && (firstArr < 0 || firstObj < firstArr)) {
+      start = firstObj;
+      endCh = '}';
+    } else if (firstArr >= 0) {
+      start = firstArr;
+      endCh = ']';
+    }
+    if (start >= 0) {
+      final end = source.lastIndexOf(endCh!);
+      if (end > start) {
+        final cut = source.substring(start, end + 1);
+        try {
+          parsed = jsonDecode(cut);
+        } catch (_) {
+          try {
+            parsed = jsonDecode(cut.replaceAllMapped(_trailingComma, (m) => m.group(1) ?? ''));
+          } catch (_) {}
+        }
+      }
+    }
+  }
+  if (parsed == null) return null;
+
+  if (parsed is List) {
+    return {'sections': parsed.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()};
+  }
+  if (parsed is Map) {
+    final m = Map<String, dynamic>.from(parsed);
+    final hasSections = m['sections'] is List && (m['sections'] as List).isNotEmpty;
+    if (hasSections) return m;
+    // {"blocks":[...]} or {"cards":[...]} wrapper.
+    for (final key in const ['blocks', 'items', 'children', 'components']) {
+      if (m[key] is List) {
+        final list = m[key] as List;
+        if (list.isNotEmpty && list.every((e) => e is Map && (e['type'] ?? e['kind']) != null)) {
+          final out = Map<String, dynamic>.from(m);
+          out['sections'] = list;
+          out.remove(key);
+          return out;
+        }
+      }
+    }
+    // A single section given at the root: {"type":"chart", ...}.
+    if (m['type'] != null) {
+      return {
+        if (m['title'] != null) 'title': m['title'],
+        if (m['subtitle'] != null) 'subtitle': m['subtitle'],
+        'sections': [m],
+        if (m['actions'] != null) 'actions': m['actions'],
+      };
+    }
+    // {"sections":[]} with only a title is still renderable.
+    if (m.containsKey('sections') || m.containsKey('title') || m.containsKey('actions')) return m;
+  }
+  return null;
+}

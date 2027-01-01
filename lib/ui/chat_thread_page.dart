@@ -1221,6 +1221,7 @@ class _MessageBubble extends StatelessWidget {
                       child: GenUiRichText(
                       data: text,
                       selectable: true,
+                      streaming: message.streaming,
                       onPrompt: onPrompt,
                       styleSheet: MarkdownStyleSheet(
                         p: const TextStyle(fontSize: 14.5, height: 1.55),
