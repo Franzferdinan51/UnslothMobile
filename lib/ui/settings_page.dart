@@ -272,8 +272,19 @@ class _SettingsPageState extends State<SettingsPage> with AutomaticKeepAliveClie
                       children: [
                         TextButton.icon(
                           onPressed: () async {
-                            final ok = await n.showTest();
-                            if (context.mounted) toast(context, ok ? 'Test notification sent' : 'Could not post a notification');
+                            final n2 = app.replyNotifier;
+                            if (!n2.enabled) await n2.setEnabled(true);
+                            var ok = await n2.permissionGranted();
+                            if (!ok) ok = await n2.requestPermission();
+                            if (mounted) setState(() => _notifGranted = ok);
+                            if (!ok) {
+                              if (context.mounted) {
+                                toast(context, 'Notifications are blocked — allow them for Unsloth Studio in system settings');
+                              }
+                              return;
+                            }
+                            final sent = await n2.showTest();
+                            if (context.mounted) toast(context, sent ? 'Test notification sent' : 'Could not post a notification');
                           },
                           icon: const Icon(Icons.notifications_active_outlined, size: 16),
                           label: const Text('Send test'),

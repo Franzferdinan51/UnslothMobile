@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -45,6 +46,7 @@ class ReplyNotifier extends ChangeNotifier with WidgetsBindingObserver implement
   static const _channelRunning = 'unsloth_running';
 
   final FlutterLocalNotificationsPlugin _plugin = FlutterLocalNotificationsPlugin();
+  static const _bgChannel = MethodChannel('unsloth/background');
   bool _ready = false;
   bool _enabled = true;
   bool _fg = true;
@@ -111,7 +113,10 @@ class ReplyNotifier extends ChangeNotifier with WidgetsBindingObserver implement
     final fg = state == AppLifecycleState.resumed;
     if (fg == _fg) return;
     _fg = fg;
-    if (fg) unawaited(_cancelRunning());
+    if (fg) {
+      unawaited(_cancelRunning());
+      unawaited(_iosBackground(false));
+    }
     notifyListeners();
   }
 
@@ -172,12 +177,25 @@ class ReplyNotifier extends ChangeNotifier with WidgetsBindingObserver implement
 
   @override
   void runStarted(String threadId, String title) {
+    // iOS: ask the native side for background execution time so the stream can
+    // finish (and the alert below can fire) after the app is backgrounded.
+    if (Platform.isIOS && _enabled) unawaited(_iosBackground(true));
     if (!_ready || !_enabled || _fg || !Platform.isAndroid) return;
     unawaited(_showRunning(title));
   }
 
+  Future<void> _iosBackground(bool begin) async {
+    if (!Platform.isIOS) return;
+    try {
+      await _bgChannel.invokeMethod(begin ? 'begin' : 'end');
+    } catch (_) {}
+  }
+
   @override
-  void clearRunning() => unawaited(_cancelRunning());
+  void clearRunning() {
+    unawaited(_cancelRunning());
+    unawaited(_iosBackground(false));
+  }
 
   @override
   void runFinished({
@@ -188,6 +206,7 @@ class ReplyNotifier extends ChangeNotifier with WidgetsBindingObserver implement
     required bool stopped,
   }) {
     unawaited(_cancelRunning());
+    unawaited(_iosBackground(false));
     // Only alert when the user is away: in-app the reply is already on screen,
     // and a run the user stopped does not need an announcement.
     if (!_ready || !_enabled || _fg || stopped) return;
@@ -195,6 +214,10 @@ class ReplyNotifier extends ChangeNotifier with WidgetsBindingObserver implement
   }
 
   /// Posts a sample alert so the user can check permissions from Settings.
+  ///
+  /// Resolves true only when the OS actually accepted it: on iOS/Android the
+  /// alert must appear in the active-notifications list (or permission must
+  /// read granted when the OS keeps the list empty).
   Future<bool> showTest() async {
     if (!_ready) return false;
     try {
@@ -204,10 +227,17 @@ class ReplyNotifier extends ChangeNotifier with WidgetsBindingObserver implement
         preview: 'Test alert — reply notifications are working.',
         failed: false,
       );
-      return true;
     } catch (_) {
       return false;
     }
+    try {
+      await Future<void>.delayed(const Duration(milliseconds: 450));
+      final active = await _plugin.getActiveNotifications();
+      if (active.any((a) => a.id == _idFor('__test__'))) return true;
+    } catch (_) {
+      // Some platforms do not report active notifications; fall through.
+    }
+    return permissionGranted();
   }
 
   Future<void> _showRunning(String title) async {
@@ -243,6 +273,9 @@ class ReplyNotifier extends ChangeNotifier with WidgetsBindingObserver implement
     } catch (_) {}
   }
 
+  /// Stable notification id for a thread (same chat replaces its old alert).
+  int _idFor(String threadId) => (threadId.hashCode & 0x3FFFFF) + 1;
+
   Future<void> _showDone({
     required String threadId,
     required String title,
@@ -259,7 +292,7 @@ class ReplyNotifier extends ChangeNotifier with WidgetsBindingObserver implement
       body = clean.length > 180 ? '${clean.substring(0, 179)}…' : clean;
     }
     final t = title.trim().isEmpty ? (failed ? 'Reply failed' : 'Reply ready') : title.trim();
-    final id = (threadId.hashCode & 0x3FFFFF) + 1;
+    final id = _idFor(threadId);
     await _plugin.show(
       id: id,
       title: t,
@@ -277,6 +310,7 @@ class ReplyNotifier extends ChangeNotifier with WidgetsBindingObserver implement
         iOS: const DarwinNotificationDetails(
           presentAlert: true,
           presentBanner: true,
+          presentList: true,
           presentBadge: true,
           presentSound: true,
         ),
