@@ -15,7 +15,12 @@ class StudioApiException implements Exception {
   /// True when the failure was the network/socket dropping (not the server
   /// answering with an error) — safe for a silent retry.
   final bool transport;
-  StudioApiException(this.message, {this.status, this.transport = false});
+
+  /// True for an error reported inside the stream (an SSE error payload, e.g.
+  /// the model server restarting mid-reply). Safe to retry once when no
+  /// answer text has arrived yet, just like a transport drop.
+  final bool retryable;
+  StudioApiException(this.message, {this.status, this.transport = false, this.retryable = false});
   @override
   String toString() => message;
 }
@@ -657,6 +662,22 @@ class StudioApi {
           try {
             final obj = jsonDecode(data);
             if (obj is! Map) continue;
+            // Upstreams (LM Studio / llama-server, OpenRouter) can report a
+            // mid-stream failure as an SSE error payload instead of a chunk:
+            // {"error": {"message": "server is shutting down", ...}}. Studio
+            // relays it verbatim. Surface it so the reply fails with the real
+            // reason instead of silently ending as an empty "thinking" turn.
+            final errObj = obj['error'];
+            if (errObj != null) {
+              var em = errObj is Map
+                  ? (errObj['message'] ?? errObj['detail'] ?? errObj['type'] ?? errObj.toString()).toString()
+                  : errObj.toString();
+              em = _cleanStreamError(em);
+              if (em.isNotEmpty) {
+                yield MapEntry('server_error', em);
+                continue;
+              }
+            }
             final choices = obj['choices'];
             final usage = obj['usage'];
             final timings = obj['timings'];
@@ -1232,6 +1253,24 @@ class StudioApi {
     }, const Duration(seconds: 300));
     return j is Map ? Map<String, dynamic>.from(j) : {'text': '$j'};
   }
+}
+
+/// Tidies an error string relayed inside the stream: strips Studio's wrapper
+/// text and unwraps a nested JSON `message` (llama-server style) so the UI
+/// shows "server is shutting down" rather than a JSON blob.
+String _cleanStreamError(String raw) {
+  var m = raw.trim();
+  const prefix = 'Engine protocol predict stream returned an error:';
+  if (m.startsWith(prefix)) m = m.substring(prefix.length).trim();
+  try {
+    final j = jsonDecode(m);
+    if (j is Map) {
+      final inner = j['message'] ?? j['detail'];
+      if (inner is String && inner.trim().isNotEmpty) m = inner.trim();
+    }
+  } catch (_) {}
+  if (m.length > 300) m = '${m.substring(0, 297)}…';
+  return m;
 }
 
 Map<String, dynamic> _externalFields(ExternalModel e) {

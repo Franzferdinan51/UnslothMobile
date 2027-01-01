@@ -64,6 +64,9 @@ lib/
 
 ## Changelog
 
+### 1.0.8+9
+- Mid-stream server errors now surface instead of leaving a reply stuck on "the model spent the whole reply thinking": an SSE `{"error": …}` payload (for example LM Studio's `server is shutting down` when another model request restarts its engine mid-reply) is parsed, retried once automatically when no answer text has arrived yet, and shown with the real reason if the retry fails too.
+
 ### 1.0.7+8
 - Chat attachments now reach the model: the request carries each message's full multimodal content — text files inlined as `[Attached file: …]`, images as `image_url` data URLs, audio/video/documents as their parts — instead of plain text only (an attachment-only message used to be skipped).
 

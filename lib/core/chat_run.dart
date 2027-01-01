@@ -421,7 +421,10 @@ class ChatRun extends ChangeNotifier with WidgetsBindingObserver {
           _resetRoundMetrics();
           _notify();
         case 'server_error':
-          throw StudioApiException(ev.value);
+          // The server reported a failure inside the stream (the model engine
+          // restarted, upstream returned an SSE error, ...). Retryable once
+          // while no answer text has arrived.
+          throw StudioApiException(ev.value, retryable: true);
       }
     }
 
@@ -471,13 +474,16 @@ class ChatRun extends ChangeNotifier with WidgetsBindingObserver {
         if (streamErr == null) break;
         final err = streamErr!;
         final transportDrop = err is StudioApiException && err.transport;
+        final streamFailed = err is StudioApiException && err.retryable;
         final noTextYet = cur.parts.every((p) => p.type != 'text');
-        if (attempt == 0 && transportDrop && noTextYet && !stopRequested) {
-          // The link dropped before any answer text arrived: one silent retry.
+        if (attempt == 0 && (transportDrop || streamFailed) && noTextYet && !stopRequested) {
+          // The link dropped, or the server reported a mid-stream failure such
+          // as its model engine restarting, before any answer text arrived:
+          // one silent retry.
           cur.parts.clear();
           cur.tools.clear();
           _resetRoundMetrics();
-          cur.statusText = 'Connection dropped — retrying…';
+          cur.statusText = transportDrop ? 'Connection dropped — retrying…' : 'Reply interrupted — retrying…';
           cur.streaming = true;
           _scheduleFlush();
           continue;
