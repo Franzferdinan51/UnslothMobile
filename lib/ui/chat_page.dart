@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
+import '../core/chat_run.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
@@ -30,16 +31,105 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
   @override
   bool get wantKeepAlive => true;
 
+  AppState? _app;
+  Set<String> _workingIds = {};
+  final ScrollController _listScroll = ScrollController();
+
   @override
   void initState() {
     super.initState();
+    _app = context.read<AppState>();
+    _app!.runs.addListener(_onRunsChanged);
     _refresh();
   }
 
   @override
   void dispose() {
+    _app?.runs.removeListener(_onRunsChanged);
     _searchController.dispose();
+    _listScroll.dispose();
     super.dispose();
+  }
+
+  /// Rebuilds when a reply starts or makes progress, and reloads the list from
+  /// the archive when a run finishes so the finished reply is shown.
+  void _onRunsChanged() {
+    final ids = _app?.runs.activeRuns.map((r) => r.id).toSet() ?? <String>{};
+    final finished = _workingIds.difference(ids);
+    final started = ids.difference(_workingIds);
+    _workingIds = ids;
+    if (!mounted) return;
+    setState(() {});
+    if (started.isNotEmpty && _listScroll.hasClients) {
+      // Bring the new "Working now" card into view.
+      _listScroll.animateTo(0, duration: const Duration(milliseconds: 220), curve: Curves.easeOut);
+    }
+    if (finished.isNotEmpty) _refresh();
+  }
+
+  Widget _workingCard(ChatRun run) {
+    final scheme = context.colors;
+    final paused = run.resumePending;
+    final accent = paused ? StudioColors.warning : scheme.primary;
+    return StudioCard(
+      onTap: () => _openThread(run.thread),
+      padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+      borderColor: accent.withValues(alpha: 0.38),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 22,
+            height: 22,
+            child: paused
+                ? const Icon(Icons.nightlight_round, size: 18, color: StudioColors.warning)
+                : CircularProgressIndicator(strokeWidth: 2.4, color: accent),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  run.thread.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5),
+                ),
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    StatusPill(label: paused ? 'Paused' : 'Working', color: accent),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        run.activity,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, color: scheme.onSurface.withValues(alpha: 0.62)),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          if (paused)
+            TextButton(
+              onPressed: () => run.continueInterrupted(),
+              style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+              child: const Text('Continue'),
+            )
+          else
+            IconButton(
+              icon: const Icon(Icons.stop_circle_outlined, size: 22),
+              tooltip: 'Stop',
+              visualDensity: VisualDensity.compact,
+              onPressed: () => run.stop(),
+            ),
+        ],
+      ),
+    );
   }
 
   Future<void> _refresh() async {
@@ -357,7 +447,12 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
     final offline = appState.api == null || !appState.connected;
     final loaded = _models.where((m) => m.loaded).toList();
     final archivedCount = _threads.where((t) => t.archived).length;
+    final runs = appState.runs.activeRuns;
+    final workingIds = {for (final r in runs) r.id};
+    // Threads with a live run sit in the "Working now" section instead of the
+    // date groups, so nothing is listed twice.
     final shown = _threads.where((t) {
+      if (workingIds.contains(t.id)) return false;
       if (_scope == 1 && t.archived) return false;
       if (_scope == 2 && !t.archived) return false;
       if (_filter.trim().isEmpty) return true;
@@ -389,6 +484,7 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
         child: RefreshIndicator(
           onRefresh: _refresh,
           child: ListView(
+            controller: _listScroll,
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
             children: [
               // Branded in-body header.
@@ -438,6 +534,15 @@ class _ChatPageState extends State<ChatPage> with AutomaticKeepAliveClientMixin 
                   ),
                 ],
               ),
+              if (runs.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                SectionHeader('Working now', trailing: '${runs.length}'),
+                for (final r in runs)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: _workingCard(r),
+                  ),
+              ],
               if (offline && !_loading && _error == null) ...[
                 const SizedBox(height: 14),
                 StudioCard(

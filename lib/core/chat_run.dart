@@ -1,0 +1,574 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:flutter/widgets.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+
+import 'api_client.dart';
+import 'app_state.dart';
+import 'chat_options.dart';
+import 'models.dart';
+import 'system_prompt.dart';
+
+/// One live model turn for a chat thread.
+///
+/// The run lives in [ChatRuns] (owned by [AppState]) instead of a page's
+/// State, so leaving the chat — going back to the list, switching tabs,
+/// locking the phone — does not stop the reply. The thread page attaches to
+/// the run to watch it; the chat list shows it under "Working now".
+class ChatRun extends ChangeNotifier with WidgetsBindingObserver {
+  ChatRun({
+    required this.app,
+    required this.api,
+    required this.thread,
+    required this.messages,
+    required this.opts,
+    required this.assistant,
+    this.active,
+    this.external,
+  });
+
+  final AppState app;
+  final StudioApi api;
+  ChatThread thread;
+  final List<ChatMessage> messages;
+  final ChatOptions opts;
+  final ChatMessage assistant;
+  final ModelInfo? active;
+  final ExternalModel? external;
+
+  bool sending = false;
+  bool stopRequested = false;
+  bool resumePending = false;
+  bool pausedNote = false;
+  String? error;
+  DateTime? startedAt;
+
+  String? _cancelId;
+  StreamSubscription<MapEntry<String, String>>? _sub;
+  Completer<void>? _done;
+  Timer? _flushTimer;
+  bool _flushScheduled = false;
+  bool _appPaused = false;
+  DateTime? _resumedAt;
+  bool _observing = false;
+  bool _disposed = false;
+  final _random = Random();
+
+  String get id => thread.id;
+  String get modelLabel => external?.shortName ?? active?.shortName ?? '';
+
+  /// True while this run still matters to the UI (streaming or paused after a
+  /// screen-off drop).
+  bool get alive => sending || resumePending;
+
+  /// One plain-language line for the chat list: what the run is doing now.
+  String get activity {
+    if (resumePending) return 'Paused — the connection dropped';
+    for (final m in messages.reversed) {
+      if (m.role != 'assistant') continue;
+      final awaiting = m.tools.where((t) => t['awaiting'] == true).toList();
+      if (awaiting.isNotEmpty) return 'Waiting for approval · ${awaiting.last['name']}';
+      final status = m.statusText ?? '';
+      if (status.trim().isNotEmpty) return status;
+      final running = m.tools.where((t) => t['running'] == true).toList();
+      if (running.isNotEmpty) return 'Running ${running.last['name']}…';
+      if (m.streaming) {
+        final hasText = m.parts.any((p) => p.type == 'text' && p.text.trim().isNotEmpty);
+        return hasText ? 'Writing…' : 'Thinking…';
+      }
+    }
+    return 'Working…';
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _flushTimer?.cancel();
+    if (_observing) {
+      try {
+        WidgetsBinding.instance.removeObserver(this);
+      } catch (_) {}
+      _observing = false;
+    }
+    super.dispose();
+  }
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _appPaused = false;
+      _resumedAt = DateTime.now();
+      if (resumePending) {
+        resumePending = false;
+        _notify();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!_disposed) unawaited(continueInterrupted());
+        });
+      }
+    } else {
+      _appPaused = true;
+    }
+  }
+
+  /// True when the transport error lines up with the screen going off.
+  bool _droppedWhileAsleep() {
+    if (_appPaused) return true;
+    final r = _resumedAt;
+    return r != null && DateTime.now().difference(r) < const Duration(seconds: 4);
+  }
+
+  void _keepAwake(bool on) {
+    // Best effort: keeps the screen (and the SSE socket) alive while a reply
+    // streams so locking the phone no longer kills the answer.
+    try {
+      final f = on ? WakelockPlus.enable() : WakelockPlus.disable();
+      unawaited(f.then<void>((_) {}, onError: (_) {}));
+    } catch (_) {}
+  }
+
+  String _id([int len = 8]) {
+    const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+    return List.generate(len, (_) => chars[_random.nextInt(chars.length)]).join();
+  }
+
+  void _appendPart(ChatMessage m, String type, String delta) {
+    final i = m.parts.indexWhere((p) => p.type == type);
+    if (i == -1) {
+      m.parts.add(ChatPart(type, delta));
+    } else {
+      m.parts[i].text += delta;
+    }
+  }
+
+  Map<String, dynamic> _safeMap(String raw) {
+    try {
+      final j = jsonDecode(raw);
+      return j is Map ? Map<String, dynamic>.from(j) : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  String _toolCallNames(String raw) {
+    final names = <String>{};
+    try {
+      final j = jsonDecode(raw);
+      if (j is List) {
+        for (final e in j) {
+          if (e is Map) {
+            final f = e['function'];
+            final n = (f is Map ? f['name'] : null) ?? e['name'];
+            if (n != null && n.toString().isNotEmpty) names.add(n.toString());
+          }
+        }
+      }
+    } catch (_) {}
+    return names.join(', ');
+  }
+
+  /// Streams deliver ~100 deltas a second; repainting on every one saturated
+  /// the UI thread and froze long replies. Coalesce into ~12 frames/second.
+  void _scheduleFlush() {
+    if (_flushScheduled) return;
+    _flushScheduled = true;
+    _flushTimer = Timer(const Duration(milliseconds: 80), () {
+      _flushScheduled = false;
+      _notify();
+    });
+  }
+
+  /// Starts streaming the assistant turn.
+  Future<void> start() async {
+    sending = true;
+    stopRequested = false;
+    resumePending = false;
+    pausedNote = false;
+    error = null;
+    _notify();
+    if (!_observing) {
+      try {
+        WidgetsBinding.instance.addObserver(this);
+        _observing = true;
+      } catch (_) {}
+    }
+    await _begin();
+  }
+
+  /// Picks a dropped reply back up: the unfinished assistant turn is replaced
+  /// and the model is asked again from the same history.
+  Future<void> continueInterrupted() async {
+    if (sending || _disposed) return;
+    if (messages.isEmpty) return;
+    resumePending = false;
+    pausedNote = false;
+    error = null;
+    stopRequested = false;
+    if (messages.last.role == 'assistant') messages.removeLast();
+    messages.add(ChatMessage(id: 'a${_id()}', role: 'assistant', parts: [], streaming: true));
+    sending = true;
+    _notify();
+    if (!_observing) {
+      try {
+        WidgetsBinding.instance.addObserver(this);
+        _observing = true;
+      } catch (_) {}
+    }
+    await _begin();
+  }
+
+  Future<void> _begin() async {
+    var cur = messages.last;
+    resumePending = false;
+    pausedNote = false;
+    _keepAwake(true);
+    startedAt = DateTime.now();
+    _notify();
+    // Never end the request history on an assistant turn: Studio forwards it
+    // as an assistant prefill, which engines like LM Studio's Splash reject
+    // ("does not support assistant response prefill/continuation"). End on the
+    // last user message instead.
+    var cut = messages.indexOf(cur);
+    if (cut < 0) cut = messages.length - 1;
+    while (cut > 0 && messages[cut - 1].role != 'user') {
+      cut--;
+    }
+    final history = messages.sublist(0, cut < 0 ? 0 : cut);
+    final payload = <Map<String, String>>[];
+    for (final m in history) {
+      final body = m.text.trim();
+      if (body.isEmpty) continue;
+      payload.add({'role': m.role, 'content': body});
+    }
+    Object? streamErr;
+
+    void handle(MapEntry<String, String> ev) {
+      if (stopRequested) return;
+      switch (ev.key) {
+        case 'reasoning':
+          _appendPart(cur, 'reasoning', ev.value);
+        case 'text':
+          _appendPart(cur, 'text', ev.value);
+        case 'tool_status':
+          cur.statusText = ev.value;
+        case 'tool_call':
+          final names = _toolCallNames(ev.value);
+          if (names.isNotEmpty && cur.tools.every((t) => (t['name'] ?? '') != names || t['running'] != true)) {
+            cur.tools.add({'name': names, 'args': '', 'result': '', 'running': true});
+          }
+        case 'tool_start':
+          final j = _safeMap(ev.value);
+          final name = (j['name'] ?? 'tool').toString();
+          cur.statusText = null;
+          final approvalId = (j['approval_id'] ?? '').toString();
+          final awaiting = j['awaiting'] == true && approvalId.isNotEmpty;
+          final pending = cur.tools.indexWhere(
+              (t) => (t['running'] == true || t['awaiting'] == true) && (t['name'] == name || (t['name'] ?? '').toString().contains(name)) && (t['args'] ?? '') == '');
+          final row = {
+            'name': name,
+            'args': (j['args'] ?? '').toString(),
+            'result': '',
+            'running': !awaiting,
+            'awaiting': awaiting,
+            'approval_id': approvalId,
+          };
+          if (awaiting && app.autoAllowTools.contains(name)) {
+            // The user already said "Always allow" for this tool: confirm
+            // silently instead of stopping the run for another tap.
+            row['awaiting'] = false;
+            row['running'] = true;
+            unawaited(_confirmSilently(approvalId));
+          }
+          if (pending >= 0) {
+            cur.tools[pending] = row;
+          } else {
+            cur.tools.add(row);
+          }
+        case 'tool_end':
+          final j = _safeMap(ev.value);
+          final name = (j['name'] ?? 'tool').toString();
+          cur.statusText = null;
+          final i = cur.tools.indexWhere((t) => (t['running'] == true || t['awaiting'] == true) && t['name'] == name);
+          if (i >= 0) {
+            cur.tools[i]['result'] = (j['result'] ?? '').toString();
+            cur.tools[i]['running'] = false;
+            cur.tools[i]['awaiting'] = false;
+          } else {
+            cur.tools.add({'name': name, 'args': '', 'result': (j['result'] ?? '').toString(), 'running': false});
+          }
+        case 'tool_round_end':
+          // Studio ran the tool(s); the next tokens open a fresh assistant turn.
+          cur.streaming = false;
+          cur.statusText = null;
+          final next = ChatMessage(id: 'a${_id()}', role: 'assistant', parts: [], streaming: true);
+          cur = next;
+          messages.add(next);
+          _notify();
+        case 'server_error':
+          throw StudioApiException(ev.value);
+      }
+    }
+
+    try {
+      for (var attempt = 0; attempt < 2; attempt++) {
+        final cancelId =
+            'm${DateTime.now().microsecondsSinceEpoch}${Random().nextInt(1 << 32)}${attempt == 0 ? '' : 'r'}';
+        _cancelId = cancelId;
+        final done = Completer<void>();
+        _done = done;
+        streamErr = null;
+
+        void finish() {
+          if (!done.isCompleted) done.complete();
+        }
+
+        final stream = api.chatStream(
+          messages: payload,
+          model: active?.id ?? external?.model ?? 'default',
+          external: external,
+          temperature: opts.temperature,
+          topP: opts.topP,
+          maxTokens: opts.maxTokens,
+          systemPrompt: composeSystemPrompt(opts.systemPrompt),
+          thinking: opts.thinking,
+          options: opts.toRequest(),
+          cancelId: cancelId,
+        );
+        _sub = stream.listen(
+          (ev) {
+            try {
+              handle(ev);
+            } catch (e) {
+              streamErr ??= e;
+            }
+            _scheduleFlush();
+          },
+          onError: (Object e) {
+            streamErr ??= e;
+            finish();
+          },
+          onDone: finish,
+          cancelOnError: true,
+        );
+        await done.future;
+        _sub = null;
+        if (streamErr == null) break;
+        final err = streamErr!;
+        final transportDrop = err is StudioApiException && err.transport;
+        final noTextYet = cur.parts.every((p) => p.type != 'text');
+        if (attempt == 0 && transportDrop && noTextYet && !stopRequested) {
+          // The link dropped before any answer text arrived: one silent retry.
+          cur.parts.clear();
+          cur.tools.clear();
+          cur.statusText = 'Connection dropped — retrying…';
+          cur.streaming = true;
+          _scheduleFlush();
+          continue;
+        }
+        throw err;
+      }
+      cur.streaming = false;
+      cur.statusText = null;
+      if (stopRequested) {
+        for (final m in messages) {
+          for (final t in m.tools) {
+            if (t['awaiting'] == true || t['running'] == true) {
+              t['awaiting'] = false;
+              t['running'] = false;
+              if ((t['result'] ?? '').toString().isEmpty) t['result'] = 'Stopped.';
+            }
+          }
+        }
+      }
+      if (stopRequested && cur.parts.every((p) => p.type != 'text')) {
+        cur.parts.add(ChatPart('text', '_(stopped)_'));
+      }
+      if (cur.parts.isEmpty && cur.tools.isEmpty) {
+        if (messages.length > 1 && identical(messages.last, cur)) {
+          messages.remove(cur);
+        } else {
+          cur.parts.add(ChatPart('text', stopRequested ? '(stopped)' : '(empty response)'));
+        }
+      }
+    } catch (e) {
+      cur.streaming = false;
+      cur.statusText = null;
+      final dropped = e is StudioApiException && e.transport;
+      if (dropped && !stopRequested && _droppedWhileAsleep()) {
+        // The phone slept mid-reply and the socket died with it. Keep the
+        // conversation, hide the scary error and continue on return.
+        if (cur.parts.isEmpty && cur.tools.isEmpty && messages.length > 1) messages.remove(cur);
+        error = null;
+        resumePending = true;
+        pausedNote = true;
+        _notify();
+        // Android/iOS often deliver the socket error *after* the resumed
+        // lifecycle event, so the resume callback has already run. Pick the
+        // reply up here shortly after waking if we're in front again.
+        Future.delayed(const Duration(milliseconds: 1500), () {
+          if (_disposed || !resumePending || _appPaused) return;
+          unawaited(continueInterrupted());
+        });
+      } else {
+        if (cur.parts.isEmpty && cur.tools.isEmpty && messages.length > 1) messages.remove(cur);
+        if (!stopRequested) error = e is StudioApiException ? e.message : e.toString();
+        _notify();
+      }
+    } finally {
+      _sub = null;
+      _cancelId = null;
+      _done = null;
+      startedAt = null;
+      _keepAwake(false);
+      if (_observing) {
+        try {
+          WidgetsBinding.instance.removeObserver(this);
+        } catch (_) {}
+        _observing = false;
+      }
+      // Save whatever the turn produced — including a partial or failed reply.
+      await _persist();
+      sending = false;
+      if (!resumePending) stopRequested = false;
+      _notify();
+    }
+  }
+
+  /// Confirms a paused tool call without UI, for tools on the always-allow list.
+  Future<void> _confirmSilently(String approvalId) async {
+    try {
+      await api.confirmToolCall(approvalId: approvalId, allow: true);
+    } catch (_) {}
+  }
+
+  /// Answers Studio's Allow/Deny prompt for a paused tool call.
+  Future<void> decideTool(Map<String, dynamic> row, bool allow, {bool always = false}) async {
+    final id = (row['approval_id'] ?? '').toString();
+    if (id.isEmpty) return;
+    if (always && allow) {
+      await app.autoAllowTool((row['name'] ?? '').toString());
+    }
+    row['awaiting'] = false;
+    row['running'] = true;
+    _notify();
+    try {
+      await api.confirmToolCall(approvalId: id, allow: allow);
+    } catch (e) {
+      row['running'] = false;
+      row['result'] = e is StudioApiException ? e.message : e.toString();
+    }
+    _notify();
+  }
+
+  /// Archives the conversation on this device. Never touches the network.
+  Future<void> _persistLocal() async {
+    if (messages.isEmpty) return;
+    try {
+      thread.updatedAt = DateTime.now().millisecondsSinceEpoch;
+      await app.chatStore.save(thread, messages);
+    } catch (_) {}
+  }
+
+  /// Archives locally first, then mirrors to Studio on a best-effort basis.
+  /// A failed sync must never cost the user the conversation.
+  Future<void> _persist() async {
+    await _persistLocal();
+    try {
+      await api.saveThread(thread);
+      await api.syncMessages(thread.id, messages);
+    } catch (_) {
+      // Server copy only; the local archive already holds this chat.
+    }
+  }
+
+  /// Stops the run: the server generation is cancelled and the partial reply
+  /// is kept.
+  void stop() {
+    if (!alive) return;
+    stopRequested = true;
+    resumePending = false;
+    pausedNote = false;
+    final id = _cancelId;
+    if (id != null) {
+      api.cancelGeneration(id).catchError((_) {});
+    }
+    _sub?.cancel();
+    _sub = null;
+    final d = _done;
+    if (d != null && !d.isCompleted) d.complete();
+    _notify();
+  }
+}
+
+/// Owns every live [ChatRun] for the app. Lives on [AppState] so runs survive
+/// page navigation and the chat list can show what is working.
+class ChatRuns extends ChangeNotifier {
+  final Map<String, ChatRun> _runs = {};
+  final Map<String, String> _lastError = {};
+
+  /// Runs that are streaming or paused, newest first.
+  List<ChatRun> get activeRuns {
+    final list = _runs.values.toList();
+    list.sort((a, b) => (b.startedAt ?? DateTime.fromMillisecondsSinceEpoch(0))
+        .compareTo(a.startedAt ?? DateTime.fromMillisecondsSinceEpoch(0)));
+    return list;
+  }
+
+  int get activeCount => _runs.length;
+  bool isWorking(String threadId) => _runs.containsKey(threadId);
+  ChatRun? runFor(String threadId) => _runs[threadId];
+
+  /// Error from the last run of [threadId] (shown when a run failed while the
+  /// thread page wasn't open).
+  String? errorFor(String threadId) => _lastError[threadId];
+
+  void clearError(String threadId) {
+    if (_lastError.remove(threadId) != null) notifyListeners();
+  }
+
+  ChatRun start({
+    required AppState app,
+    required StudioApi api,
+    required ChatThread thread,
+    required List<ChatMessage> messages,
+    required ChatOptions opts,
+    required ChatMessage assistant,
+    ModelInfo? active,
+    ExternalModel? external,
+  }) {
+    final existing = _runs[thread.id];
+    if (existing != null && !identical(existing.messages, messages)) existing.stop();
+    _lastError.remove(thread.id);
+    final run = ChatRun(
+      app: app,
+      api: api,
+      thread: thread,
+      messages: messages,
+      opts: opts,
+      assistant: assistant,
+      active: active,
+      external: external,
+    );
+    _runs[thread.id] = run;
+    run.addListener(() => _onRun(run));
+    notifyListeners();
+    unawaited(run.start());
+    return run;
+  }
+
+  void _onRun(ChatRun run) {
+    if (!run.alive) {
+      final err = run.error;
+      if (err != null && err.trim().isNotEmpty) _lastError[run.id] = err;
+      if (identical(_runs[run.id], run)) _runs.remove(run.id);
+    }
+    notifyListeners();
+  }
+
+  void stop(String threadId) => _runs[threadId]?.stop();
+}

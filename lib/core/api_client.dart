@@ -885,6 +885,18 @@ class StudioApi {
     await delete('/api/inference/images/gallery/$id');
   }
 
+  /// Raw bytes for a media URL (gallery file, frame, upload). Used to build the
+  /// base64 inputs the image/video condition workflows take.
+  Future<Uint8List> fetchBytes(String pathOrUrl) async {
+    final r = await http
+        .get(Uri.parse(mediaUrl(pathOrUrl)), headers: {'Authorization': 'Bearer $token'})
+        .timeout(const Duration(seconds: 180));
+    if (r.statusCode >= 400) {
+      throw StudioApiException('Could not fetch media (${r.statusCode})', status: r.statusCode);
+    }
+    return r.bodyBytes;
+  }
+
   // --- Video -----------------------------------------------------------------
 
   Future<Map<String, dynamic>> videoStatus() async {
@@ -919,6 +931,43 @@ class StudioApi {
 
   Future<void> deleteVideo(String id) async {
     await delete('/api/inference/video/gallery/$id');
+  }
+
+  /// Cosmos3-Nano Sim-Transfer ("Restyle"): is the restyle model set up and
+  /// what is it doing.
+  Future<Map<String, dynamic>> videoRestyleStatus() async {
+    final j = await get('/api/inference/video/restyle/status');
+    return j is Map ? Map<String, dynamic>.from(j) : {};
+  }
+
+  Future<Map<String, dynamic>> videoRestyleProgress() async {
+    final j = await get('/api/inference/video/restyle/progress');
+    return j is Map ? Map<String, dynamic>.from(j) : {};
+  }
+
+  /// Starts a restyle: the clip is uploaded as multipart (field `video`) with
+  /// the prompt and an optional seed.
+  Future<Map<String, dynamic>> videoRestyleStart({
+    required List<int> videoBytes,
+    required String filename,
+    required String prompt,
+    int? seed,
+  }) async {
+    final req = http.MultipartRequest('POST', _uri('/api/inference/video/restyle'));
+    req.headers.addAll({'Authorization': 'Bearer $token', 'Accept': 'application/json'});
+    req.fields['prompt'] = prompt;
+    if (seed != null) req.fields['seed'] = '$seed';
+    req.files.add(http.MultipartFile.fromBytes('video', videoBytes, filename: filename));
+    final streamed = await req.send().timeout(const Duration(minutes: 5));
+    final r = await http.Response.fromStream(streamed);
+    final j = _decode(r, '/api/inference/video/restyle');
+    return j is Map ? Map<String, dynamic>.from(j) : {};
+  }
+
+  Future<void> cancelVideoRestyle() async {
+    try {
+      await post('/api/inference/video/restyle/cancel', const {}, const Duration(seconds: 10));
+    } catch (_) {}
   }
 
   // --- Audio -----------------------------------------------------------------

@@ -146,4 +146,138 @@ void main() {
     expect(find.text("Couldn't render this GenUI block"), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  group('chart data shapes models actually emit', () {
+    Future<void> pumpCard(WidgetTester tester, Map spec) async {
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(child: GenUiCard(rawJson: jsonEncode(spec))),
+        ),
+      ));
+    }
+
+    testWidgets('points as objects with date + price', (tester) async {
+      await pumpCard(tester, {
+        'title': 'BTC',
+        'sections': [
+          {
+            'type': 'chart',
+            'kind': 'line',
+            'series': [
+              {
+                'name': 'BTC/USD',
+                'values': [
+                  {'date': '2026-01-15', 'price': 96899},
+                  {'date': '2026-06-01', 'price': 61200},
+                  {'date': '2026-12-06', 'price': 43042},
+                ],
+              }
+            ],
+          }
+        ],
+      });
+      expect(tester.takeException(), isNull);
+      expect(find.textContaining('high'), findsOneWidget);
+      expect(find.text('high 96899 · low 43042'), findsOneWidget);
+      expect(find.text('01-15'), findsOneWidget);
+    });
+
+    testWidgets('values as point objects at the root with no labels', (tester) async {
+      await pumpCard(tester, {
+        'sections': [
+          {
+            'type': 'chart',
+            'kind': 'area',
+            'values': [
+              {'date': '2026-01', 'close': '\$88,764'},
+              {'date': '2026-06', 'close': '\$61,200'},
+              {'date': '2026-12', 'close': '\$49,099'},
+            ],
+          }
+        ],
+      });
+      expect(tester.takeException(), isNull);
+      expect(find.text('high 88764 · low 49099'), findsOneWidget);
+      expect(find.text('2026-01'), findsOneWidget);
+    });
+
+    testWidgets('data as a date -> price map', (tester) async {
+      await pumpCard(tester, {
+        'sections': [
+          {
+            'type': 'chart',
+            'kind': 'bar',
+            'data': {'Jan': 88764, 'Jun': 61200, 'Dec': 49099},
+          }
+        ],
+      });
+      expect(tester.takeException(), isNull);
+      expect(find.text('high 88764 · low 49099'), findsOneWidget);
+      expect(find.text('Jun'), findsOneWidget);
+    });
+
+    testWidgets('series given as a name -> values map', (tester) async {
+      await pumpCard(tester, {
+        'sections': [
+          {
+            'type': 'chart',
+            'kind': 'line',
+            'series': {
+              'Spot': [1, 2, 3],
+              'Futures': [3, 2, 1],
+            },
+          }
+        ],
+      });
+      expect(tester.takeException(), isNull);
+      expect(find.text('Spot'), findsOneWidget);
+      expect(find.text('Futures'), findsOneWidget);
+    });
+
+    testWidgets('candlestick / stockchart types fall back to a line of closes', (tester) async {
+      await pumpCard(tester, {
+        'sections': [
+          {
+            'type': 'candlestick',
+            'values': [
+              {'date': '2026-01-01', 'open': 87000, 'high': 90000, 'low': 86000, 'close': 88764},
+              {'date': '2026-01-02', 'open': 88764, 'high': 89000, 'low': 87000, 'close': 88100},
+            ],
+          }
+        ],
+      });
+      expect(tester.takeException(), isNull);
+      expect(find.text('high 88764 · low 88100'), findsOneWidget);
+    });
+
+    testWidgets('[[x, y], ...] pairs', (tester) async {
+      await pumpCard(tester, {
+        'sections': [
+          {
+            'type': 'chart',
+            'values': [
+              ['Jan', 10],
+              ['Feb', 20],
+              ['Mar', 15],
+            ],
+          }
+        ],
+      });
+      expect(tester.takeException(), isNull);
+      expect(find.text('high 20 · low 10'), findsOneWidget);
+      expect(find.text('Jan'), findsOneWidget);
+    });
+
+    testWidgets('unknown section types are skipped without breaking the card', (tester) async {
+      await pumpCard(tester, {
+        'title': 'Mixed',
+        'sections': [
+          {'type': 'totally-unknown', 'foo': 1},
+          {'type': 'list', 'items': ['still here']},
+        ],
+      });
+      expect(tester.takeException(), isNull);
+      expect(find.text('still here'), findsOneWidget);
+    });
+  });
 }

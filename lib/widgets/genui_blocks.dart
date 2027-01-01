@@ -20,7 +20,9 @@ Widget? buildGenUiSection(
   final Widget? body = switch (rawType) {
     'stats' || 'kpis' || 'metrics' || 'stat' => _stats(context, s),
     'progress' || 'gauge' || 'meters' || 'bars' => _progress(context, s),
-    'chart' || 'graph' || 'sparkline' => _chart(context, s),
+    'chart' || 'graph' || 'sparkline' || 'linechart' || 'line_chart' || 'barchart' || 'bar_chart' ||
+    'areachart' || 'area_chart' || 'stockchart' || 'stock' || 'financial' || 'financialchart' ||
+    'candlestick' || 'candlestickchart' || 'ohlc' || 'pricechart' => _chart(context, s),
     'table' => _table(context, s),
     'list' || 'bullets' => _list(context, s),
     'checklist' || 'check' || 'todo' => _checklist(context, s),
@@ -186,21 +188,59 @@ Widget _progress(BuildContext context, Map s) {
 
 Widget _chart(BuildContext context, Map s) {
   final scheme = context.colors;
-  final kind = (gstr(s, 'kind') ?? gstr(s, 'chart') ?? 'bar').toLowerCase();
-  final labels = glabels(s['labels']);
-  final series = <List<double>>[];
+  final rawType = (gstr(s, 'type') ?? '').toLowerCase();
+  var kind = (gstr(s, 'kind') ?? gstr(s, 'chart') ?? gstr(s, 'chartType') ?? '').toLowerCase();
+  if (kind.isEmpty) {
+    kind = rawType.contains('area')
+        ? 'area'
+        : rawType.contains('bar') || rawType.contains('column')
+            ? 'bar'
+            : 'line';
+  }
+  if (kind.contains('area') || kind.contains('filled')) kind = 'area';
+  if (kind.contains('bar') || kind.contains('column')) kind = 'bar';
+  var labels = glabels(s['labels']);
   final names = <String>[];
-  final rawSeries = gmaps(s['series']);
-  if (rawSeries.isNotEmpty) {
-    for (final ser in rawSeries) {
-      final vals = gvalues(ser['values'] ?? ser['data']);
-      if (vals.isEmpty) continue;
-      series.add(vals);
-      names.add((gstr(ser, 'name') ?? gstr(ser, 'label') ?? '').toString());
+  final series = <List<double>>[];
+  final raw = s['data'] ?? s['values'] ?? s['points'] ?? s['closes'];
+
+  void addSeries(List<double> vals, String name) {
+    if (vals.isEmpty) return;
+    series.add(vals);
+    names.add(name);
+  }
+
+  final rawSeries = s['series'] ?? s['datasets'];
+  dynamic labelSource = raw;
+  if (rawSeries is Map) {
+    // {"series": {"Spot": [..], "Futures": [..]}}
+    for (final e in rawSeries.entries) {
+      addSeries(gvalues(e.value), '${e.key}');
     }
+  } else if (rawSeries is List && rawSeries.isNotEmpty) {
+    for (final ser in gmaps(rawSeries)) {
+      final pts = ser['values'] ?? ser['data'] ?? ser['points'] ?? ser['close'];
+      if (labelSource == null && pts is List && pts.isNotEmpty && pts.first is Map) labelSource = pts;
+      addSeries(
+        gvalues(pts),
+        (gstr(ser, 'name') ?? gstr(ser, 'label') ?? '').toString(),
+      );
+    }
+  } else if (raw is Map) {
+    // {"data": {"2026-01-01": 88764, ...}}
+    final keys = raw.keys.map((k) => '$k').toList();
+    if (labels.isEmpty) labels = keys;
+    addSeries(gvalues(raw.values.toList()), gstr(s, 'name') ?? '');
   } else {
-    final vals = gvalues(s['values'] ?? s['data'] ?? s['points']);
-    if (vals.isNotEmpty) series.add(vals);
+    addSeries(gvalues(raw), gstr(s, 'name') ?? '');
+  }
+  // [{date: "...", price: 88764}, ...] or [[x, y], ...]: take x labels from
+  // the points when the section has no explicit "labels".
+  if (labels.isEmpty &&
+      labelSource is List &&
+      labelSource.isNotEmpty &&
+      (labelSource.first is Map || labelSource.first is List)) {
+    labels = glabels(labelSource);
   }
   if (series.isEmpty) return const SizedBox.shrink();
   var count = 0;
@@ -237,14 +277,23 @@ Widget _chart(BuildContext context, Map s) {
     minV = minV - 1;
     maxV = maxV + 1;
   }
-  final isBar = kind == 'bar' || kind == 'bars' || kind == 'column' || kind == 'columns';
+  final isBar = kind == 'bar';
+
+  String shortLabel(String t) {
+    final s = t.trim();
+    if (s.length <= 8) return s;
+    // 2026-01-15 → strip the year; other long labels get ellipsised.
+    final iso = RegExp(r'^\d{4}-(\d{2})-(\d{2})').firstMatch(s);
+    if (iso != null) return '${iso.group(1)}-${iso.group(2)}';
+    return '${s.substring(0, 7)}…';
+  }
 
   final xLabels = <int, String>{};
   if (labels.isNotEmpty) {
     final n = labels.length;
-    xLabels[0] = labels.first;
-    if (n > 2) xLabels[(n / 2).floor()] = labels[(n / 2).floor()];
-    if (n > 1) xLabels[n - 1] = labels.last;
+    xLabels[0] = shortLabel(labels.first);
+    if (n > 2) xLabels[(n / 2).floor()] = shortLabel(labels[(n / 2).floor()]);
+    if (n > 1) xLabels[n - 1] = shortLabel(labels.last);
   }
 
   return Column(
@@ -288,7 +337,7 @@ Widget _chart(BuildContext context, Map s) {
             series: series,
             colors: colors,
             isBar: isBar,
-            fill: kind == 'area' || kind == 'filled',
+            fill: kind == 'area',
             gridColor: scheme.onSurface.withValues(alpha: 0.08),
             minV: minV,
             maxV: maxV,

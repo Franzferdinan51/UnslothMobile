@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../theme/app_theme.dart';
 import 'api_client.dart';
+import 'chat_run.dart';
 import 'chat_store.dart';
 import 'models.dart';
 
@@ -37,6 +38,10 @@ class AppState extends ChangeNotifier {
 
   /// On-device chat archive (source of truth; the Studio copy is best-effort).
   final ChatStore chatStore = ChatStore();
+
+  /// Live model runs, kept outside any page so a reply keeps going when the
+  /// user leaves the chat. The chat list reads this to show working chats.
+  final ChatRuns runs = ChatRuns();
 
   /// Tool names the user told the app to stop asking about ("Always allow").
   /// Persisted globally so the next chat and the next launch honour it too.

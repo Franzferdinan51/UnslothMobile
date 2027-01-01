@@ -7,11 +7,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../core/api_client.dart';
 import '../core/chat_options.dart';
 import '../core/app_state.dart';
+import '../core/chat_run.dart';
 import '../core/chat_store.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
@@ -30,7 +30,7 @@ class ChatThreadPage extends StatefulWidget {
   State<ChatThreadPage> createState() => _ChatThreadPageState();
 }
 
-class _ChatThreadPageState extends State<ChatThreadPage> with WidgetsBindingObserver {
+class _ChatThreadPageState extends State<ChatThreadPage> {
   final _input = TextEditingController();
   final _scroll = ScrollController();
   final _random = Random();
@@ -45,23 +45,14 @@ class _ChatThreadPageState extends State<ChatThreadPage> with WidgetsBindingObse
   ExternalModel? _external;
   bool _loading = true;
   bool _sending = false;
-  bool _stopRequested = false;
-  String? _cancelId;
-  StreamSubscription<MapEntry<String, String>>? _sub;
-  Completer<void>? _done;
   String? _error;
-
-  DateTime? _runStart;
-  Timer? _tick;
+  bool _pausedNote = false;
   Timer? _draftTimer;
 
-  // Screen-off / background handling: a phone that sleeps suspends the app and
-  // the SSE socket dies. That is not a model error — the reply is picked up
-  // again automatically as soon as the app is back in front.
-  bool _appPaused = false;
-  DateTime? _resumedAt;
-  bool _resumePending = false;
-  bool _pausedNote = false;
+  /// The live run for this chat (owned by AppState.runs), if any. The run owns
+  /// the stream, the messages and the wake lock, so leaving the page no longer
+  /// stops the reply.
+  ChatRun? _run;
 
   // Per-chat Studio options: thinking, tools, MCP, knowledge, sampling.
   ChatOptions _opts = ChatOptions(temperature: 0.6, topP: 0.95);
@@ -73,7 +64,6 @@ class _ChatThreadPageState extends State<ChatThreadPage> with WidgetsBindingObse
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
     _thread = widget.thread;
     _input.addListener(_onDraftChanged);
     _restoreDraft();
@@ -119,56 +109,64 @@ class _ChatThreadPageState extends State<ChatThreadPage> with WidgetsBindingObse
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      _appPaused = false;
-      _resumedAt = DateTime.now();
-      if (_resumePending && mounted) {
-        _resumePending = false;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _continueInterrupted();
-        });
-      }
-    } else {
-      _appPaused = true;
-    }
-  }
-
-  /// True when the transport error lines up with the screen going off.
-  bool _droppedWhileAsleep() {
-    if (_appPaused) return true;
-    final r = _resumedAt;
-    return r != null && DateTime.now().difference(r) < const Duration(seconds: 4);
-  }
-
-  void _keepAwake(bool on) {
-    // Best effort: keeps the screen (and the SSE socket) alive while a reply
-    // is streaming so locking the phone no longer kills the answer.
-    try {
-      on ? WakelockPlus.enable() : WakelockPlus.disable();
-    } catch (_) {}
-  }
-
-  @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    _keepAwake(false);
-    _tick?.cancel();
+    _run?.removeListener(_onRunChanged);
     _draftTimer?.cancel();
     _input.removeListener(_onDraftChanged);
-    _flushTimer?.cancel();
     unawaited(_persistLocal()); // leaving mid-reply must not lose the chat
     _input.dispose();
     _scroll.dispose();
     super.dispose();
   }
 
+  /// Attaches the page to a live run so its messages update in place.
+  void _attachRun(ChatRun? run) {
+    _run?.removeListener(_onRunChanged);
+    _run = run;
+    if (run == null) return;
+    run.addListener(_onRunChanged);
+    _onRunChanged();
+  }
+
+  void _onRunChanged() {
+    final r = _run;
+    if (r == null || !mounted) return;
+    setState(() {
+      _messages = r.messages;
+      _sending = r.sending;
+      _pausedNote = r.pausedNote || r.resumePending;
+      if (r.error != null) {
+        _error = r.error;
+      } else if (r.alive) {
+        _error = null;
+      }
+    });
+    _stickBottom();
+  }
+
   Future<void> _load() async {
-    _store = context.read<AppState>().chatStore;
+    final app = context.read<AppState>();
+    _store = app.chatStore;
     // Archived messages are readable even with no server connection.
     final localMsgs = _thread == null ? <ChatMessage>[] : await _store!.messages(_thread!.id);
     if (!mounted) return;
-    final api = context.read<AppState>().api;
+    // A reply that is still running (or paused after a screen-off drop) lives
+    // in AppState.runs: attach to it instead of the stale local copy.
+    final live = _thread == null ? null : app.runs.runFor(_thread!.id);
+    if (live != null) {
+      setState(() {
+        _thread = live.thread;
+        _messages = live.messages;
+        _active = live.active;
+        _external = live.external;
+        _loading = false;
+        _error = null;
+      });
+      _attachRun(live);
+      _jumpToBottom();
+      return;
+    }
+    final api = app.api;
     if (api == null) {
       setState(() {
         _messages = localMsgs;
@@ -251,6 +249,17 @@ class _ChatThreadPageState extends State<ChatThreadPage> with WidgetsBindingObse
     });
   }
 
+  /// Keeps the transcript pinned to the bottom while a reply streams, but
+  /// leaves the viewport alone if the user scrolled up to read.
+  void _stickBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
+      final pos = _scroll.position;
+      if (pos.maxScrollExtent - pos.pixels > 200) return;
+      _scroll.jumpTo(pos.maxScrollExtent);
+    });
+  }
+
   String _id([int len = 8]) {
     const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
     return List.generate(len, (_) => chars[_random.nextInt(chars.length)]).join();
@@ -267,13 +276,6 @@ class _ChatThreadPageState extends State<ChatThreadPage> with WidgetsBindingObse
       _active = c.local;
     });
     context.read<AppState>().rememberModel(c.id);
-    // Keep the thread's model in sync so it reopens on the same model in Studio too.
-    final t = _thread;
-    if (t != null) {
-      try {
-        await context.read<AppState>().api?.updateThreadModel(t.id, c.id);
-      } catch (_) {}
-    }
   }
 
   Future<void> _openTools() async {
@@ -306,6 +308,23 @@ class _ChatThreadPageState extends State<ChatThreadPage> with WidgetsBindingObse
     }
   }
 
+  ChatRun _startRun(AppState app, StudioApi api, ChatMessage assistant) {
+    final t = _ensureThread();
+    app.runs.clearError(t.id);
+    final run = app.runs.start(
+      app: app,
+      api: api,
+      thread: t,
+      messages: _messages,
+      opts: _opts,
+      assistant: assistant,
+      active: _active,
+      external: _external,
+    );
+    _attachRun(run);
+    return run;
+  }
+
   Future<void> _send() async {
     final text = _input.text.trim();
     if (text.isEmpty || _sending) return;
@@ -314,352 +333,78 @@ class _ChatThreadPageState extends State<ChatThreadPage> with WidgetsBindingObse
       await _pickModel();
       return;
     }
-    final api = context.read<AppState>().api!;
+    final app = context.read<AppState>();
+    final api = app.api!;
     setState(() {
       _sending = true;
-      _stopRequested = false;
       _error = null;
+      _pausedNote = false;
       _messages.add(ChatMessage(id: 'u${_id()}', role: 'user', parts: [ChatPart('text', text)]));
       _messages.add(ChatMessage(id: 'a${_id()}', role: 'assistant', parts: [], streaming: true));
     });
     _input.clear();
     _jumpToBottom();
     unawaited(_persistLocal()); // the prompt is on disk before the model runs
-
-    await _runCompletion(api, _messages.last);
+    _startRun(app, api, _messages.last);
   }
 
   /// Re-run the last assistant turn (drops the previous answer first).
   Future<void> _regenerate() async {
     if (_sending || !_hasModel) return;
     if (_messages.length < 2 || _messages.last.role != 'assistant') return;
-    final api = context.read<AppState>().api!;
+    final app = context.read<AppState>();
+    final api = app.api!;
     setState(() {
-      _messages.removeLast();
+      while (_messages.isNotEmpty && _messages.last.role == 'assistant') {
+        _messages.removeLast();
+      }
       _sending = true;
-      _stopRequested = false;
       _error = null;
       _messages.add(ChatMessage(id: 'a${_id()}', role: 'assistant', parts: [], streaming: true));
     });
     _jumpToBottom();
-    await _runCompletion(api, _messages.last);
-  }
-
-  void _appendPart(ChatMessage m, String type, String delta) {
-    final i = m.parts.indexWhere((p) => p.type == type);
-    if (i == -1) {
-      m.parts.add(ChatPart(type, delta));
-    } else {
-      m.parts[i].text += delta;
-    }
-  }
-
-  Map<String, dynamic> _safeMap(String raw) {
-    try {
-      final j = jsonDecode(raw);
-      return j is Map ? Map<String, dynamic>.from(j) : {};
-    } catch (_) {
-      return {};
-    }
-  }
-
-  String _toolCallNames(String raw) {
-    final names = <String>{};
-    try {
-      final j = jsonDecode(raw);
-      if (j is List) {
-        for (final e in j) {
-          if (e is Map) {
-            final f = e['function'];
-            final n = (f is Map ? f['name'] : null) ?? e['name'];
-            if (n != null && n.toString().isNotEmpty) names.add(n.toString());
-          }
-        }
-      }
-    } catch (_) {}
-    return names.join(', ');
-  }
-
-  bool _flushScheduled = false;
-  Timer? _flushTimer;
-
-  /// Streams deliver ~100 deltas a second; repainting on every one saturated
-  /// the UI thread and froze long replies. Coalesce into ~12 frames/second.
-  void _scheduleFlush() {
-    if (_flushScheduled) return;
-    _flushScheduled = true;
-    _flushTimer = Timer(const Duration(milliseconds: 80), () {
-      _flushScheduled = false;
-      if (!mounted) return;
-      setState(() {});
-      _stickBottom();
-    });
-  }
-
-  /// Keeps the transcript pinned to the bottom while a reply streams, but
-  /// leaves the viewport alone if the user scrolled up to read.
-  void _stickBottom() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scroll.hasClients) return;
-      final pos = _scroll.position;
-      if (pos.maxScrollExtent - pos.pixels > 200) return;
-      _scroll.jumpTo(pos.maxScrollExtent);
-    });
-  }
-
-  /// Streams a reply for [assistant] from everything already in [_messages].
-  Future<void> _runCompletion(StudioApi api, ChatMessage assistant) async {
-    var cur = assistant;
-    _resumePending = false;
-    _pausedNote = false;
-    _keepAwake(true);
-    _runStart = DateTime.now();
-    _tick?.cancel();
-    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && _runStart != null) setState(() {});
-    });
-    final idx = _messages.indexOf(assistant);
-    final history = _messages.sublist(0, idx < 0 ? _messages.length - 1 : idx);
-    final payload = <Map<String, String>>[];
-    for (final m in history) {
-      final body = m.text.trim();
-      if (body.isEmpty) continue;
-      payload.add({'role': m.role, 'content': body});
-    }
-    Object? streamErr;
-
-    void handle(MapEntry<String, String> ev) {
-      if (_stopRequested) return;
-      switch (ev.key) {
-        case 'reasoning':
-          _appendPart(cur, 'reasoning', ev.value);
-        case 'text':
-          _appendPart(cur, 'text', ev.value);
-        case 'tool_status':
-          cur.statusText = ev.value;
-        case 'tool_call':
-          final names = _toolCallNames(ev.value);
-          if (names.isNotEmpty && cur.tools.every((t) => (t['name'] ?? '') != names || t['running'] != true)) {
-            cur.tools.add({'name': names, 'args': '', 'result': '', 'running': true});
-          }
-        case 'tool_start':
-          final j = _safeMap(ev.value);
-          final name = (j['name'] ?? 'tool').toString();
-          cur.statusText = null;
-          final approvalId = (j['approval_id'] ?? '').toString();
-          final awaiting = j['awaiting'] == true && approvalId.isNotEmpty;
-          final pending = cur.tools.indexWhere(
-              (t) => (t['running'] == true || t['awaiting'] == true) && (t['name'] == name || (t['name'] ?? '').toString().contains(name)) && (t['args'] ?? '') == '');
-          final row = {
-            'name': name,
-            'args': (j['args'] ?? '').toString(),
-            'result': '',
-            'running': !awaiting,
-            'awaiting': awaiting,
-            'approval_id': approvalId,
-          };
-          if (awaiting && context.read<AppState>().autoAllowTools.contains(name)) {
-            // The user already said "Always allow" for this tool: confirm
-            // silently instead of stopping the run for another tap.
-            row['awaiting'] = false;
-            row['running'] = true;
-            unawaited(_confirmSilently(approvalId));
-          }
-          if (pending >= 0) {
-            cur.tools[pending] = row;
-          } else {
-            cur.tools.add(row);
-          }
-        case 'tool_end':
-          final j = _safeMap(ev.value);
-          final name = (j['name'] ?? 'tool').toString();
-          cur.statusText = null;
-          final i = cur.tools.indexWhere((t) => (t['running'] == true || t['awaiting'] == true) && t['name'] == name);
-          if (i >= 0) {
-            cur.tools[i]['result'] = (j['result'] ?? '').toString();
-            cur.tools[i]['running'] = false;
-            cur.tools[i]['awaiting'] = false;
-          } else {
-            cur.tools.add({'name': name, 'args': '', 'result': (j['result'] ?? '').toString(), 'running': false});
-          }
-        case 'tool_round_end':
-          // Studio ran the tool(s); the next tokens open a fresh assistant turn.
-          cur.streaming = false;
-          cur.statusText = null;
-          final next = ChatMessage(id: 'a${_id()}', role: 'assistant', parts: [], streaming: true);
-          cur = next;
-          if (mounted) setState(() => _messages.add(next));
-          _stickBottom();
-        case 'server_error':
-          throw StudioApiException(ev.value);
-      }
-    }
-
-    try {
-      for (var attempt = 0; attempt < 2; attempt++) {
-        final cancelId =
-            'm${DateTime.now().microsecondsSinceEpoch}${Random().nextInt(1 << 32)}${attempt == 0 ? '' : 'r'}';
-        _cancelId = cancelId;
-        final done = Completer<void>();
-        _done = done;
-        streamErr = null;
-
-        void finish() {
-          if (!done.isCompleted) done.complete();
-        }
-
-        final stream = api.chatStream(
-          messages: payload,
-          model: _active?.id ?? _external?.model ?? 'default',
-          external: _external,
-          temperature: _opts.temperature,
-          topP: _opts.topP,
-          maxTokens: _opts.maxTokens,
-          systemPrompt: composeSystemPrompt(_opts.systemPrompt),
-          thinking: _opts.thinking,
-          options: _opts.toRequest(),
-          cancelId: cancelId,
-        );
-        _sub = stream.listen(
-          (ev) {
-            try {
-              handle(ev);
-            } catch (e) {
-              streamErr ??= e;
-            }
-            _scheduleFlush();
-          },
-          onError: (Object e) {
-            streamErr ??= e;
-            finish();
-          },
-          onDone: finish,
-          cancelOnError: true,
-        );
-        await done.future;
-        _sub = null;
-        if (streamErr == null) break;
-        final err = streamErr!;
-        final transportDrop = err is StudioApiException && err.transport;
-        final noTextYet = cur.parts.every((p) => p.type != 'text');
-        if (attempt == 0 && transportDrop && noTextYet && !_stopRequested) {
-          // The link dropped before any answer text arrived: one silent retry.
-          cur.parts.clear();
-          cur.tools.clear();
-          cur.statusText = 'Connection dropped — retrying…';
-          cur.streaming = true;
-          _scheduleFlush();
-          continue;
-        }
-        throw err;
-      }
-      cur.streaming = false;
-      cur.statusText = null;
-      if (_stopRequested) {
-        for (final m in _messages) {
-          for (final t in m.tools) {
-            if (t['awaiting'] == true || t['running'] == true) {
-              t['awaiting'] = false;
-              t['running'] = false;
-              if ((t['result'] ?? '').toString().isEmpty) t['result'] = 'Stopped.';
-            }
-          }
-        }
-      }
-      if (_stopRequested && cur.parts.every((p) => p.type != 'text')) {
-        cur.parts.add(ChatPart('text', '_(stopped)_'));
-      }
-      if (cur.parts.isEmpty && cur.tools.isEmpty) {
-        if (_messages.length > 1 && identical(_messages.last, cur)) {
-          _messages.remove(cur);
-        } else {
-          cur.parts.add(ChatPart('text', _stopRequested ? '(stopped)' : '(empty response)'));
-        }
-      }
-    } catch (e) {
-      cur.streaming = false;
-      cur.statusText = null;
-      final dropped = e is StudioApiException && e.transport;
-      if (dropped && !_stopRequested && _droppedWhileAsleep()) {
-        // The phone slept mid-reply and the socket died with it. Keep the
-        // conversation, hide the scary error and continue on return.
-        if (cur.parts.isEmpty && cur.tools.isEmpty && _messages.length > 1) _messages.remove(cur);
-        if (mounted) {
-          setState(() {
-            _error = null;
-            _resumePending = true;
-            _pausedNote = true;
-          });
-          // Android/iOS often deliver the socket error *after* the resumed
-          // lifecycle event, so the resume callback has already run. Pick the
-          // reply up here shortly after waking if we're in front again.
-          Future.delayed(const Duration(milliseconds: 1500), () {
-            if (!mounted || !_resumePending || _appPaused) return;
-            _resumePending = false;
-            _continueInterrupted();
-          });
-        }
-      } else {
-        if (cur.parts.isEmpty && cur.tools.isEmpty && _messages.length > 1) _messages.remove(cur);
-        if (mounted && !_stopRequested) {
-          setState(() {
-            _error = e is StudioApiException ? e.message : e.toString();
-          });
-        }
-      }
-    } finally {
-      _sub = null;
-      _cancelId = null;
-      _done = null;
-      _tick?.cancel();
-      _tick = null;
-      _runStart = null;
-      _keepAwake(false);
-      // Save whatever the turn produced — including a partial or failed reply.
-      await _persist(api);
-      if (mounted) {
-        setState(() => _sending = false);
-        _stickBottom();
-      }
-    }
+    _startRun(app, api, _messages.last);
   }
 
   /// Picks an interrupted reply back up (called on app resume or by the
   /// "Continue reply" button). Same shape as regenerate: the unfinished
   /// assistant turn is replaced and the model is asked again.
   Future<void> _continueInterrupted() async {
-    if (_sending || !_hasModel) return;
-    final api = context.read<AppState>().api;
-    if (api == null) return;
-    if (_messages.isEmpty) return;
+    if (_sending) return;
+    final live = _run;
+    if (live != null && live.resumePending) {
+      await live.continueInterrupted();
+      return;
+    }
+    if (!_hasModel) return;
+    final app = context.read<AppState>();
+    final api = app.api;
+    if (api == null || _messages.isEmpty) return;
     setState(() {
       _pausedNote = false;
       _error = null;
-      _stopRequested = false;
       _sending = true;
-      if (_messages.last.role == 'assistant') _messages.removeLast();
+      while (_messages.isNotEmpty && _messages.last.role == 'assistant') {
+        _messages.removeLast();
+      }
       _messages.add(ChatMessage(id: 'a${_id()}', role: 'assistant', parts: [], streaming: true));
     });
-    _stickBottom();
-    await _runCompletion(api, _messages.last);
-  }
-
-  /// Confirms a paused tool call without UI, for tools on the always-allow list.
-  Future<void> _confirmSilently(String approvalId) async {
-    final api = context.read<AppState>().api;
-    if (api == null) return;
-    try {
-      await api.confirmToolCall(approvalId: approvalId, allow: true);
-    } catch (_) {}
+    _jumpToBottom();
+    _startRun(app, api, _messages.last);
   }
 
   /// Answers Studio's Allow/Deny prompt for a paused tool call.
   Future<void> _decideTool(Map<String, dynamic> row, bool allow, {bool always = false}) async {
-    final id = (row['approval_id'] ?? '').toString();
-    if (id.isEmpty) return;
+    final r = _run;
+    if (r != null && identical(r.messages, _messages)) {
+      await r.decideTool(row, allow, always: always);
+      if (mounted) setState(() {});
+      return;
+    }
     final app = context.read<AppState>();
     final api = app.api;
-    if (api == null) return;
+    final id = (row['approval_id'] ?? '').toString();
+    if (api == null || id.isEmpty) return;
     if (always && allow) {
       await app.autoAllowTool((row['name'] ?? '').toString());
     }
@@ -716,36 +461,11 @@ class _ChatThreadPageState extends State<ChatThreadPage> with WidgetsBindingObse
     } catch (_) {}
   }
 
-  /// Archives locally first, then mirrors to Studio on a best-effort basis.
-  /// A failed sync must never cost the user the conversation.
-  Future<void> _persist(StudioApi? api) async {
-    await _persistLocal();
-    if (api == null) return;
-    try {
-      final t = _thread;
-      if (t == null) return;
-      await api.saveThread(t);
-      await api.syncMessages(t.id, _messages);
-    } catch (_) {
-      // Server copy only; the local archive already holds this chat.
-    }
-    if (mounted) setState(() {});
-  }
-
   void _stop() {
+    _run?.stop();
     setState(() {
-      _stopRequested = true;
       _sending = false;
     });
-    final id = _cancelId;
-    if (id != null) {
-      final api = context.read<AppState>().api;
-      api?.cancelGeneration(id).catchError((_) {});
-    }
-    _sub?.cancel();
-    _sub = null;
-    final d = _done;
-    if (d != null && !d.isCompleted) d.complete();
   }
 
   @override
@@ -943,7 +663,9 @@ class _ChatThreadPageState extends State<ChatThreadPage> with WidgetsBindingObse
           _Composer(
             controller: _input,
             sending: _sending,
-            workingLabel: _runStart == null ? null : _clock(DateTime.now().difference(_runStart!)),
+            workingLabel: (_run != null && _run!.sending && _run!.startedAt != null)
+                ? _clock(DateTime.now().difference(_run!.startedAt!))
+                : null,
             modelName: _hasModel ? _modelLabel : null,
             modelReady: _hasModel,
             onPickModel: _pickModel,

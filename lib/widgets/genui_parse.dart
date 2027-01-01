@@ -30,6 +30,11 @@ const String genUiSystemPrompt =
     '- {"type":"code","language":"python","code":"..."}\n'
     '- {"type":"tabs","tabs":[{"label":"...","sections":[ ...any section objects... ]}]}\n'
     'Numbers must be numbers (not strings) in chart values and progress values. '
+    'To show a chart (prices, financial data, any trend), never draw it with code, '
+    'HTML or an image file: get the numbers (use at most ~40 points — weekly or monthly '
+    'for a year), then emit ONE ```genui chart section with "labels" and numeric '
+    '"values" (or multi-"series"). Points may also be given as a list of objects '
+    'with a date and a numeric field. '
     'Actions that open a website, profile, map, or file MUST use the "url" field '
     '(an http/https link); actions that ask the assistant to do something next use "prompt". '
     'Never put a URL in "prompt" and never ask the assistant to "view" something when the '
@@ -145,9 +150,19 @@ double? gnum(Map m, String k) => _asNum(m[k]);
 
 double? _asNum(dynamic v) {
   if (v is num) return v.toDouble();
-  if (v is String) return double.tryParse(v.trim());
+  if (v is String) {
+    final t = v.trim().replaceAll(',', '').replaceAll(RegExp(r'[$€£¥%\s]'), '');
+    if (t.isEmpty) return null;
+    return double.tryParse(t);
+  }
   return null;
 }
+
+const _yKeys = [
+  'value', 'close', 'price', 'y', 'v', 'amount', 'usd', 'last', 'c', 'open',
+  'rate', 'total', 'val', 'market_cap', 'volume',
+];
+const _xKeys = ['label', 'name', 'x', 'date', 'time', 't', 'day', 'month', 'year', 'timestamp'];
 
 List<Map> gmaps(dynamic v) => v is List ? v.whereType<Map>().toList() : const <Map>[];
 
@@ -173,7 +188,23 @@ List<double> gvalues(dynamic v) {
       final d = double.tryParse(e.replaceAll(RegExp(r'[^0-9eE+\-.]'), ''));
       if (d != null) out.add(d);
     } else if (e is Map) {
-      final d = _asNum(e['value']) ?? _asNum(e['y']) ?? _asNum(e['v']);
+      double? d;
+      for (final k in _yKeys) {
+        d = _asNum(e[k]);
+        if (d != null) break;
+      }
+      if (d == null) {
+        // Any numeric field that is not the x label (e.g. {"month":"Jan","btc":88764}).
+        for (final en in e.entries) {
+          if (_xKeys.contains('${en.key}'.toLowerCase())) continue;
+          d = _asNum(en.value);
+          if (d != null) break;
+        }
+      }
+      if (d != null) out.add(d);
+    } else if (e is List && e.length >= 2) {
+      // [x, y] pairs (y last).
+      final d = _asNum(e.last);
       if (d != null) out.add(d);
     }
   }
@@ -186,8 +217,16 @@ List<String> glabels(dynamic v) {
   final out = <String>[];
   for (final e in v) {
     if (e is Map) {
-      final s = e['label'] ?? e['name'] ?? e['x'] ?? e['time'] ?? e['date'];
+      dynamic s;
+      for (final k in _xKeys) {
+        if (e[k] != null) {
+          s = e[k];
+          break;
+        }
+      }
       out.add(s == null ? '' : '$s');
+    } else if (e is List && e.isNotEmpty) {
+      out.add('${e.first}');
     } else if (e != null) {
       out.add('$e');
     }
