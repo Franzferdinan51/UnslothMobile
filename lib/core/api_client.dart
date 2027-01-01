@@ -573,6 +573,9 @@ class StudioApi {
         ...messages,
       ],
       'stream': true,
+      // Ask Studio for a final usage chunk (completion_tokens) so the app can
+      // show a real tok/s figure once a reply finishes.
+      'stream_options': {'include_usage': true},
       'temperature': temperature,
       'top_p': topP,
       if (maxTokens != null && maxTokens > 0) 'max_tokens': maxTokens,
@@ -647,6 +650,11 @@ class StudioApi {
             final obj = jsonDecode(data);
             if (obj is! Map) continue;
             final choices = obj['choices'];
+            final usage = obj['usage'];
+            if (usage is Map && (usage['completion_tokens'] != null || usage['prompt_tokens'] != null)) {
+              yield MapEntry('usage', jsonEncode(usage));
+              if (choices is! List || choices.isEmpty) continue;
+            }
             if (choices is List && choices.isNotEmpty) {
               final c = choices.first;
               final delta = (c is Map) ? c['delta'] : null;

@@ -1168,7 +1168,8 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
                     controller: _input,
                     sending: _sending,
                     workingLabel: (_run != null && _run!.sending && _run!.startedAt != null)
-                        ? _clock(DateTime.now().difference(_run!.startedAt!))
+                        ? '${_clock(DateTime.now().difference(_run!.startedAt!))}'
+                            '${_run!.tokS != null ? ' · ${_run!.tokS!.toStringAsFixed(1)} tok/s' : ''}'
                         : null,
                     followUpMode: queue.mode,
                     onToggleFollowUp: _toggleFollowUpMode,
@@ -1616,7 +1617,8 @@ class _MessageBubble extends StatelessWidget {
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
-                            '${text.length} chars · ~${(text.length / 4).ceil()} tokens',
+                            '${text.length} chars · ~${(text.length / 4).ceil()} tokens'
+                            '${message.tokS != null ? ' · ${message.tokS!.toStringAsFixed(1)} tok/s' : ''}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             textAlign: TextAlign.right,

@@ -51,6 +51,32 @@ class ChatRun extends ChangeNotifier with WidgetsBindingObserver {
   String? error;
   DateTime? startedAt;
 
+  /// Usage from Studio's final `usage` chunk (stream_options.include_usage).
+  int? promptTokens;
+  int? completionTokens;
+  DateTime? _firstTokenAt;
+  DateTime? _finishedAt;
+  int _outChars = 0;
+
+  static const _charsPerToken = 4;
+
+  /// Output speed in tokens per second: a live estimate while streaming
+  /// (chars/4 over time since the first token) and the real figure from
+  /// Studio's usage chunk once the run has finished.
+  double? get tokS {
+    final start = _firstTokenAt ?? startedAt;
+    if (start == null) return null;
+    final end = _finishedAt ?? DateTime.now();
+    final secs = end.difference(start).inMilliseconds / 1000.0;
+    if (secs <= 0.05) return null;
+    final exact = completionTokens;
+    final tokens = (_finishedAt != null && exact != null && exact > 0)
+        ? exact.toDouble()
+        : _outChars / _charsPerToken;
+    if (tokens < 1) return null;
+    return tokens / secs;
+  }
+
   String? _cancelId;
   StreamSubscription<MapEntry<String, String>>? _sub;
   Completer<void>? _done;
@@ -234,6 +260,11 @@ class ChatRun extends ChangeNotifier with WidgetsBindingObserver {
     pausedNote = false;
     _keepAwake(true);
     startedAt = DateTime.now();
+    _firstTokenAt = null;
+    _finishedAt = null;
+    _outChars = 0;
+    promptTokens = null;
+    completionTokens = null;
     _notify();
     // Never end the request history on an assistant turn: Studio forwards it
     // as an assistant prefill, which engines like LM Studio's Splash reject
@@ -257,9 +288,21 @@ class ChatRun extends ChangeNotifier with WidgetsBindingObserver {
       if (stopRequested) return;
       switch (ev.key) {
         case 'reasoning':
+          _noteOutput(ev.value);
           _appendPart(cur, 'reasoning', ev.value);
         case 'text':
+          _noteOutput(ev.value);
           _appendPart(cur, 'text', ev.value);
+        case 'usage':
+          try {
+            final j = jsonDecode(ev.value);
+            if (j is Map) {
+              final ct = j['completion_tokens'];
+              final pt = j['prompt_tokens'];
+              if (ct is num && ct > 0) completionTokens = ct.toInt();
+              if (pt is num && pt > 0) promptTokens = pt.toInt();
+            }
+          } catch (_) {}
         case 'tool_status':
           cur.statusText = ev.value;
         case 'tool_call':
@@ -371,6 +414,9 @@ class ChatRun extends ChangeNotifier with WidgetsBindingObserver {
           // The link dropped before any answer text arrived: one silent retry.
           cur.parts.clear();
           cur.tools.clear();
+          _outChars = 0;
+          _firstTokenAt = null;
+          completionTokens = null;
           cur.statusText = 'Connection dropped — retrying…';
           cur.streaming = true;
           _scheduleFlush();
@@ -437,12 +483,25 @@ class ChatRun extends ChangeNotifier with WidgetsBindingObserver {
         } catch (_) {}
         _observing = false;
       }
+      _finishedAt = DateTime.now();
+      final rate = tokS;
+      if (rate != null) {
+        cur.tokS = rate;
+        if (completionTokens != null) cur.outTokens = completionTokens;
+      }
       // Save whatever the turn produced — including a partial or failed reply.
       await _persist();
       sending = false;
       if (!resumePending) stopRequested = false;
       _notify();
     }
+  }
+
+  /// Counts streamed output so a live tok/s can be shown before the run ends.
+  void _noteOutput(String delta) {
+    if (delta.isEmpty) return;
+    _firstTokenAt ??= DateTime.now();
+    _outChars += delta.length;
   }
 
   /// Confirms a paused tool call without UI, for tools on the always-allow list.

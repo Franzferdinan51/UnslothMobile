@@ -142,6 +142,13 @@ class ChatMessage {
   /// "Searching: Huber Heights weather".
   String? statusText;
 
+  /// Output speed for this reply in tokens per second, measured when the run
+  /// finished (from Studio's usage chunk or a character estimate).
+  double? tokS;
+
+  /// Completion tokens reported by Studio's usage chunk, when it sent one.
+  int? outTokens;
+
   /// Studio chat attachments attached to this message (preserved across syncs).
   final List<Map<String, dynamic>> attachments;
 
@@ -370,6 +377,8 @@ class ChatMessage {
         'tools': tools,
         if (attachments.isNotEmpty) 'attachments': [for (final a in attachments) _localAttachment(a)],
         if (statusText != null) 'statusText': statusText,
+        if (tokS != null) 'tokS': tokS,
+        if (outTokens != null) 'outTokens': outTokens,
       };
 
   factory ChatMessage.fromLocalJson(Map<String, dynamic> j) {
@@ -390,6 +399,8 @@ class ChatMessage {
       }
     }
     m.statusText = j['statusText'] is String ? j['statusText'] as String : null;
+    if (j['tokS'] is num) m.tokS = (j['tokS'] as num).toDouble();
+    if (j['outTokens'] is num) m.outTokens = (j['outTokens'] as num).toInt();
     return m;
   }
 
