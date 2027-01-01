@@ -433,6 +433,7 @@ class StudioApi {
     bool thinking = true,
     ExternalModel? external,
     Map<String, dynamic>? options,
+    String? cancelId,
   }) async* {
     final client = http.Client();
     final payload = <String, dynamic>{
@@ -449,6 +450,7 @@ class StudioApi {
       'temperature': temperature,
       'top_p': topP,
       if (maxTokens != null && maxTokens > 0) 'max_tokens': maxTokens,
+      if (cancelId != null) 'cancel_id': cancelId,
       ...?options,
     };
     final req = http.Request('POST', _uri('/api/inference/chat/completions'))
@@ -576,6 +578,11 @@ class StudioApi {
     } finally {
       client.close();
     }
+  }
+
+  /// Stops one in-flight generation (matches the cancel_id sent with it).
+  Future<void> cancelGeneration(String cancelId) async {
+    await post('/api/inference/cancel', {'cancel_id': cancelId}, const Duration(seconds: 15));
   }
 
   // ---------------------------------------------------------------------------

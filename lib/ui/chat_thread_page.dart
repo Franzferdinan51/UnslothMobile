@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -39,6 +40,9 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
   bool _loading = true;
   bool _sending = false;
   bool _stopRequested = false;
+  String? _cancelId;
+  StreamSubscription<MapEntry<String, String>>? _sub;
+  Completer<void>? _done;
   String? _error;
 
   // Per-chat Studio options: thinking, tools, MCP, knowledge, sampling.
@@ -213,7 +217,6 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
     await _runCompletion(api, _messages.last);
   }
 
-  /// Streams a reply for [assistant] from everything already in [_messages].
   void _appendPart(ChatMessage m, String type, String delta) {
     final i = m.parts.indexWhere((p) => p.type == type);
     if (i == -1) {
@@ -271,6 +274,77 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
       if (body.isEmpty) continue;
       payload.add({'role': m.role, 'content': body});
     }
+    final cancelId =
+        'm${DateTime.now().microsecondsSinceEpoch}${Random().nextInt(1 << 32)}';
+    _cancelId = cancelId;
+    final done = Completer<void>();
+    _done = done;
+    Object? streamErr;
+
+    void finish() {
+      if (!done.isCompleted) done.complete();
+    }
+
+    void handle(MapEntry<String, String> ev) {
+      if (_stopRequested) return;
+      switch (ev.key) {
+        case 'reasoning':
+          _appendPart(cur, 'reasoning', ev.value);
+        case 'text':
+          _appendPart(cur, 'text', ev.value);
+        case 'tool_status':
+          cur.statusText = ev.value;
+        case 'tool_call':
+          final names = _toolCallNames(ev.value);
+          if (names.isNotEmpty && cur.tools.every((t) => (t['name'] ?? '') != names || t['running'] != true)) {
+            cur.tools.add({'name': names, 'args': '', 'result': '', 'running': true});
+          }
+        case 'tool_start':
+          final j = _safeMap(ev.value);
+          final name = (j['name'] ?? 'tool').toString();
+          cur.statusText = null;
+          final approvalId = (j['approval_id'] ?? '').toString();
+          final awaiting = j['awaiting'] == true && approvalId.isNotEmpty;
+          final pending = cur.tools.indexWhere(
+              (t) => (t['running'] == true || t['awaiting'] == true) && (t['name'] == name || (t['name'] ?? '').toString().contains(name)) && (t['args'] ?? '') == '');
+          final row = {
+            'name': name,
+            'args': (j['args'] ?? '').toString(),
+            'result': '',
+            'running': !awaiting,
+            'awaiting': awaiting,
+            'approval_id': approvalId,
+          };
+          if (pending >= 0) {
+            cur.tools[pending] = row;
+          } else {
+            cur.tools.add(row);
+          }
+        case 'tool_end':
+          final j = _safeMap(ev.value);
+          final name = (j['name'] ?? 'tool').toString();
+          cur.statusText = null;
+          final i = cur.tools.indexWhere((t) => (t['running'] == true || t['awaiting'] == true) && t['name'] == name);
+          if (i >= 0) {
+            cur.tools[i]['result'] = (j['result'] ?? '').toString();
+            cur.tools[i]['running'] = false;
+            cur.tools[i]['awaiting'] = false;
+          } else {
+            cur.tools.add({'name': name, 'args': '', 'result': (j['result'] ?? '').toString(), 'running': false});
+          }
+        case 'tool_round_end':
+          // Studio ran the tool(s); the next tokens open a fresh assistant turn.
+          cur.streaming = false;
+          cur.statusText = null;
+          final next = ChatMessage(id: 'a${_id()}', role: 'assistant', parts: [], streaming: true);
+          cur = next;
+          if (mounted) setState(() => _messages.add(next));
+          _stickBottom();
+        case 'server_error':
+          throw StudioApiException(ev.value);
+      }
+    }
+
     try {
       final stream = api.chatStream(
         messages: payload,
@@ -282,70 +356,44 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
         systemPrompt: _opts.systemPrompt,
         thinking: _opts.thinking,
         options: _opts.toRequest(),
+        cancelId: cancelId,
       );
-      await for (final ev in stream) {
-        if (_stopRequested) break;
-        switch (ev.key) {
-          case 'reasoning':
-            _appendPart(cur, 'reasoning', ev.value);
-          case 'text':
-            _appendPart(cur, 'text', ev.value);
-          case 'tool_status':
-            cur.statusText = ev.value;
-          case 'tool_call':
-            final names = _toolCallNames(ev.value);
-            if (names.isNotEmpty && cur.tools.every((t) => (t['name'] ?? '') != names || t['running'] != true)) {
-              cur.tools.add({'name': names, 'args': '', 'result': '', 'running': true});
-            }
-          case 'tool_start':
-            final j = _safeMap(ev.value);
-            final name = (j['name'] ?? 'tool').toString();
-            cur.statusText = null;
-            final approvalId = (j['approval_id'] ?? '').toString();
-            final awaiting = j['awaiting'] == true && approvalId.isNotEmpty;
-            final pending = cur.tools.indexWhere(
-                (t) => (t['running'] == true || t['awaiting'] == true) && (t['name'] == name || (t['name'] ?? '').toString().contains(name)) && (t['args'] ?? '') == '');
-            final row = {
-              'name': name,
-              'args': (j['args'] ?? '').toString(),
-              'result': '',
-              'running': !awaiting,
-              'awaiting': awaiting,
-              'approval_id': approvalId,
-            };
-            if (pending >= 0) {
-              cur.tools[pending] = row;
-            } else {
-              cur.tools.add(row);
-            }
-          case 'tool_end':
-            final j = _safeMap(ev.value);
-            final name = (j['name'] ?? 'tool').toString();
-            cur.statusText = null;
-            final i = cur.tools.indexWhere((t) => (t['running'] == true || t['awaiting'] == true) && t['name'] == name);
-            if (i >= 0) {
-              cur.tools[i]['result'] = (j['result'] ?? '').toString();
-              cur.tools[i]['running'] = false;
-              cur.tools[i]['awaiting'] = false;
-            } else {
-              cur.tools.add({'name': name, 'args': '', 'result': (j['result'] ?? '').toString(), 'running': false});
-            }
-          case 'tool_round_end':
-            // Studio ran the tool(s); the next tokens open a fresh assistant turn.
-            cur.streaming = false;
-            cur.statusText = null;
-            final next = ChatMessage(id: 'a${_id()}', role: 'assistant', parts: [], streaming: true);
-            cur = next;
-            if (mounted) setState(() => _messages.add(next));
-            _stickBottom();
-          case 'server_error':
-            throw StudioApiException(ev.value);
-        }
-        if (mounted) setState(() {});
-        _stickBottom();
-      }
+      _sub = stream.listen(
+        (ev) {
+          try {
+            handle(ev);
+          } catch (e) {
+            streamErr ??= e;
+          }
+          if (mounted) setState(() {});
+          _stickBottom();
+        },
+        onError: (Object e) {
+          streamErr ??= e;
+          finish();
+        },
+        onDone: finish,
+        cancelOnError: true,
+      );
+      await done.future;
+      _sub = null;
+      if (streamErr != null) throw streamErr!;
       cur.streaming = false;
       cur.statusText = null;
+      if (_stopRequested) {
+        for (final m in _messages) {
+          for (final t in m.tools) {
+            if (t['awaiting'] == true || t['running'] == true) {
+              t['awaiting'] = false;
+              t['running'] = false;
+              if ((t['result'] ?? '').toString().isEmpty) t['result'] = 'Stopped.';
+            }
+          }
+        }
+      }
+      if (_stopRequested && cur.parts.every((p) => p.type != 'text')) {
+        cur.parts.add(ChatPart('text', '_(stopped)_'));
+      }
       if (cur.parts.isEmpty && cur.tools.isEmpty) {
         if (_messages.length > 1 && identical(_messages.last, cur)) {
           _messages.remove(cur);
@@ -358,12 +406,15 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
       cur.streaming = false;
       cur.statusText = null;
       if (cur.parts.isEmpty && cur.tools.isEmpty && _messages.length > 1) _messages.remove(cur);
-      if (mounted) {
+      if (mounted && !_stopRequested) {
         setState(() {
           _error = e is StudioApiException ? e.message : e.toString();
         });
       }
     } finally {
+      _sub = null;
+      _cancelId = null;
+      if (identical(_done, done)) _done = null;
       if (mounted) {
         setState(() => _sending = false);
         _stickBottom();
@@ -420,7 +471,19 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
   }
 
   void _stop() {
-    setState(() => _stopRequested = true);
+    setState(() {
+      _stopRequested = true;
+      _sending = false;
+    });
+    final id = _cancelId;
+    if (id != null) {
+      final api = context.read<AppState>().api;
+      api?.cancelGeneration(id).catchError((_) {});
+    }
+    _sub?.cancel();
+    _sub = null;
+    final d = _done;
+    if (d != null && !d.isCompleted) d.complete();
   }
 
   @override
