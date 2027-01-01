@@ -62,6 +62,7 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
 
   @override
   void dispose() {
+    _flushTimer?.cancel();
     _input.dispose();
     _scroll.dispose();
     super.dispose();
@@ -265,6 +266,22 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
     return names.join(', ');
   }
 
+  bool _flushScheduled = false;
+  Timer? _flushTimer;
+
+  /// Streams deliver ~100 deltas a second; repainting on every one saturated
+  /// the UI thread and froze long replies. Coalesce into ~12 frames/second.
+  void _scheduleFlush() {
+    if (_flushScheduled) return;
+    _flushScheduled = true;
+    _flushTimer = Timer(const Duration(milliseconds: 80), () {
+      _flushScheduled = false;
+      if (!mounted) return;
+      setState(() {});
+      _stickBottom();
+    });
+  }
+
   /// Keeps the transcript pinned to the bottom while a reply streams, but
   /// leaves the viewport alone if the user scrolled up to read.
   void _stickBottom() {
@@ -287,16 +304,7 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
       if (body.isEmpty) continue;
       payload.add({'role': m.role, 'content': body});
     }
-    final cancelId =
-        'm${DateTime.now().microsecondsSinceEpoch}${Random().nextInt(1 << 32)}';
-    _cancelId = cancelId;
-    final done = Completer<void>();
-    _done = done;
     Object? streamErr;
-
-    void finish() {
-      if (!done.isCompleted) done.complete();
-    }
 
     void handle(MapEntry<String, String> ev) {
       if (_stopRequested) return;
@@ -359,38 +367,63 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
     }
 
     try {
-      final stream = api.chatStream(
-        messages: payload,
-        model: _active?.id ?? _external?.model ?? 'default',
-        external: _external,
-        temperature: _opts.temperature,
-        topP: _opts.topP,
-        maxTokens: _opts.maxTokens,
-        systemPrompt: _opts.systemPrompt,
-        thinking: _opts.thinking,
-        options: _opts.toRequest(),
-        cancelId: cancelId,
-      );
-      _sub = stream.listen(
-        (ev) {
-          try {
-            handle(ev);
-          } catch (e) {
+      for (var attempt = 0; attempt < 2; attempt++) {
+        final cancelId =
+            'm${DateTime.now().microsecondsSinceEpoch}${Random().nextInt(1 << 32)}${attempt == 0 ? '' : 'r'}';
+        _cancelId = cancelId;
+        final done = Completer<void>();
+        _done = done;
+        streamErr = null;
+
+        void finish() {
+          if (!done.isCompleted) done.complete();
+        }
+
+        final stream = api.chatStream(
+          messages: payload,
+          model: _active?.id ?? _external?.model ?? 'default',
+          external: _external,
+          temperature: _opts.temperature,
+          topP: _opts.topP,
+          maxTokens: _opts.maxTokens,
+          systemPrompt: _opts.systemPrompt,
+          thinking: _opts.thinking,
+          options: _opts.toRequest(),
+          cancelId: cancelId,
+        );
+        _sub = stream.listen(
+          (ev) {
+            try {
+              handle(ev);
+            } catch (e) {
+              streamErr ??= e;
+            }
+            _scheduleFlush();
+          },
+          onError: (Object e) {
             streamErr ??= e;
-          }
-          if (mounted) setState(() {});
-          _stickBottom();
-        },
-        onError: (Object e) {
-          streamErr ??= e;
-          finish();
-        },
-        onDone: finish,
-        cancelOnError: true,
-      );
-      await done.future;
-      _sub = null;
-      if (streamErr != null) throw streamErr!;
+            finish();
+          },
+          onDone: finish,
+          cancelOnError: true,
+        );
+        await done.future;
+        _sub = null;
+        if (streamErr == null) break;
+        final err = streamErr!;
+        final transportDrop = err is StudioApiException && err.transport;
+        final noTextYet = cur.parts.every((p) => p.type != 'text');
+        if (attempt == 0 && transportDrop && noTextYet && !_stopRequested) {
+          // The link dropped before any answer text arrived: one silent retry.
+          cur.parts.clear();
+          cur.tools.clear();
+          cur.statusText = 'Connection dropped — retrying…';
+          cur.streaming = true;
+          _scheduleFlush();
+          continue;
+        }
+        throw err;
+      }
       cur.streaming = false;
       cur.statusText = null;
       if (_stopRequested) {
@@ -427,7 +460,7 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
     } finally {
       _sub = null;
       _cancelId = null;
-      if (identical(_done, done)) _done = null;
+      _done = null;
       if (mounted) {
         setState(() => _sending = false);
         _stickBottom();

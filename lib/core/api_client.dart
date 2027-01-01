@@ -11,7 +11,10 @@ import 'models.dart';
 class StudioApiException implements Exception {
   final String message;
   final int? status;
-  StudioApiException(this.message, {this.status});
+  /// True when the failure was the network/socket dropping (not the server
+  /// answering with an error) — safe for a silent retry.
+  final bool transport;
+  StudioApiException(this.message, {this.status, this.transport = false});
   @override
   String toString() => message;
 }
@@ -617,9 +620,9 @@ class StudioApi {
     } on StudioApiException {
       rethrow;
     } on SocketException catch (e) {
-      throw StudioApiException('Lost the connection to the server (${e.message})');
+      throw StudioApiException('Lost the connection to the server (${e.message})', transport: true);
     } catch (e) {
-      throw StudioApiException('Generation failed: $e');
+      throw StudioApiException('Generation failed: $e', transport: true);
     } finally {
       client.close();
     }
