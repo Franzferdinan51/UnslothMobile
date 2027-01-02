@@ -14,7 +14,8 @@ class ChatOptions {
   String reasoningEffort;
 
   /// Built-in Studio tools enabled for this chat.
-  /// Keys: web_search, code_execution, image_generation.
+  /// Keys: web_search, code_execution, image_generation, video_generation,
+  /// ask_user, task_list, chat_history, skills.
   Set<String> tools;
 
   /// Deep research mode (`deep_research_armed`).
@@ -60,7 +61,15 @@ class ChatOptions {
     this.repetitionPenalty = 1.0,
     this.maxTokens,
     this.seed,
-  })  : tools = tools ?? <String>{'web_search', 'code_execution', 'image_generation'},
+  })  : tools = tools ?? <String>{
+          'web_search',
+          'code_execution',
+          'image_generation',
+          'ask_user',
+          'task_list',
+          'chat_history',
+          'skills',
+        },
         mcpServerIds = mcpServerIds ?? <String>{};
 
   bool get hasTools => tools.isNotEmpty || deepResearch || mcpEnabled || searchKnowledge;
@@ -70,6 +79,11 @@ class ChatOptions {
         if (tools.contains('web_search')) 'Web search',
         if (tools.contains('code_execution')) 'Code',
         if (tools.contains('image_generation')) 'Images',
+        if (tools.contains('video_generation')) 'Video',
+        if (tools.contains('ask_user')) 'Ask me',
+        if (tools.contains('task_list')) 'Tasks',
+        if (tools.contains('chat_history')) 'Chat search',
+        if (tools.contains('skills')) 'Skills',
         if (searchKnowledge) 'Knowledge',
         if (mcpEnabled) 'MCP',
         if (deepResearch) 'Deep research',
@@ -160,17 +174,30 @@ class ChatOptions {
     if (thinking) m['reasoning_effort'] = reasoningEffort;
     // Tools
     if (hasTools) {
+      // Exact Studio tool names — the server filters ALL_TOOLS by these, and
+      // silently drops anything it does not know. Images are the media chat
+      // tools generate_image / edit_picture (not 'image_generation', which is
+      // only a hosted-provider hint); video is generate_video; the task list
+      // is update_todos; ask_user lets the model stop and offer choices.
       final enabled = <String>[
         if (searchKnowledge) 'search_knowledge_base',
-        if (tools.contains('web_search')) ...['web_search', 'web_fetch'],
+        if (tools.contains('web_search')) 'web_search',
         if (tools.contains('code_execution')) ...[
-          'code_execution',
           'python',
           'terminal',
           'edit_file',
           'view_image',
         ],
-        if (tools.contains('image_generation')) 'image_generation',
+        if (tools.contains('image_generation')) ...[
+          'generate_image',
+          'edit_picture',
+          'image_generation',
+        ],
+        if (tools.contains('video_generation')) 'generate_video',
+        if (tools.contains('ask_user')) 'ask_user',
+        if (tools.contains('task_list')) 'update_todos',
+        if (tools.contains('chat_history')) 'search_conversation',
+        if (tools.contains('skills')) ...['read_skill', 'create_skill'],
       ];
       m['enable_tools'] = true;
       m['enabled_tools'] = enabled;

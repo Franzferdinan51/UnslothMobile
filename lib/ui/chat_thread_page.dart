@@ -1709,7 +1709,17 @@ class _ToolTraceState extends State<_ToolTrace> {
       'view_image': 'View image',
       'generate_image': 'Image generation',
       'image_generation': 'Image generation',
+      'edit_picture': 'Edit image',
+      'generate_video': 'Video generation',
       'search_knowledge_base': 'Knowledge search',
+      'search_conversation': 'Chat history search',
+      'ask_user': 'Question for you',
+      'update_todos': 'Task list',
+      'deep_research': 'Deep research',
+      'render_html': 'Canvas',
+      'read_skill': 'Read skill',
+      'create_skill': 'Create skill',
+      'connect_app': 'Connect app',
     };
     if (map[first] != null) return map[first]!;
     final words = first.replaceAll('_', ' ');
@@ -1722,7 +1732,13 @@ class _ToolTraceState extends State<_ToolTrace> {
     if (n.contains('web') || n.contains('search')) return Icons.public_rounded;
     if (n.contains('python') || n.contains('code') || n.contains('terminal')) return Icons.terminal_rounded;
     if (n.contains('edit') || n.contains('file')) return Icons.edit_document;
-    if (n.contains('image')) return Icons.image_outlined;
+    if (n.contains('image') || n.contains('picture')) return Icons.image_outlined;
+    if (n.contains('video')) return Icons.movie_creation_rounded;
+    if (n.contains('todo') || n.contains('task')) return Icons.checklist_rounded;
+    if (n.contains('ask_user') || n.contains('question')) return Icons.help_outline_rounded;
+    if (n.contains('conversation')) return Icons.manage_search_rounded;
+    if (n.contains('research')) return Icons.biotech_rounded;
+    if (n.contains('skill')) return Icons.auto_awesome_outlined;
     return Icons.build_outlined;
   }
 

@@ -341,4 +341,86 @@ void main() {
       expect(out!.toRequest()['mcp_server_ids'], ['s1']);
     });
   });
+
+
+  group('chat tool toggles (v1.1)', () {
+    test('toRequest sends the real Studio tool names', () {
+      final o = ChatOptions();
+      final req = o.toRequest();
+      final enabled = (req['enabled_tools'] as List).cast<String>();
+      expect(enabled, containsAll([
+        'web_search',
+        'python',
+        'terminal',
+        'edit_file',
+        'view_image',
+        'generate_image',
+        'edit_picture',
+        'ask_user',
+        'update_todos',
+        'search_conversation',
+        'read_skill',
+        'search_knowledge_base',
+      ]));
+      // Video is opt-in.
+      expect(enabled, isNot(contains('generate_video')));
+      o.tools.add('video_generation');
+      expect((o.toRequest()['enabled_tools'] as List).cast<String>(), contains('generate_video'));
+      // Switching a tool off drops its server names.
+      o.tools.remove('skills');
+      o.tools.remove('image_generation');
+      final after = (o.toRequest()['enabled_tools'] as List).cast<String>();
+      expect(after, isNot(contains('read_skill')));
+      expect(after, isNot(contains('generate_image')));
+    });
+
+    test('new tools show as composer chips and survive a JSON round-trip', () {
+      final o = ChatOptions()..tools.add('video_generation');
+      expect(o.activeChips, containsAll(['Video', 'Ask me', 'Tasks', 'Chat search', 'Skills', 'Images']));
+      final back = ChatOptions.fromJson(o.toJson());
+      expect(back.tools, containsAll(['video_generation', 'skills', 'task_list', 'ask_user', 'chat_history']));
+      expect(back.activeChips, o.activeChips);
+    });
+
+    testWidgets('sheet lists the new tools and a Manage MCP servers button', (tester) async {
+      tester.view.physicalSize = const Size(440, 1500);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final api = _FakeApi([
+        {'id': 's1', 'display_name': 'Unsloth Docs'},
+        {'id': 's2', 'display_name': 'BrowserOS', 'probe_error': 'Nothing answered', 'is_enabled': true},
+      ]);
+      final app = AppState()..api = api;
+      await tester.pumpWidget(ChangeNotifierProvider<AppState>.value(
+        value: app,
+        child: MaterialApp(
+          theme: buildStudioTheme(brightness: Brightness.dark, palette: studioPalettes.first, glass: false),
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => Center(
+                child: ElevatedButton(
+                  onPressed: () async {
+                    await showChatToolsSheet(ctx, initial: ChatOptions(), api: api);
+                  },
+                  child: const Text('open'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ));
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      final scrollable = find.byType(Scrollable).last;
+      for (final label in ['Video generation', 'Ask me questions', 'Task list', 'Chat history search', 'Studio skills']) {
+        expect(find.text(label), findsOneWidget, reason: '$label tile missing');
+      }
+      // A failing MCP server is flagged in its chip.
+      await tester.scrollUntilVisible(find.text('Manage MCP servers'), 250, scrollable: scrollable);
+      await tester.pumpAndSettle();
+      expect(find.text('Manage MCP servers'), findsOneWidget);
+      expect(find.byIcon(Icons.hub_outlined), findsOneWidget);
+    });
+  });
 }

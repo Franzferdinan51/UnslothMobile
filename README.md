@@ -64,6 +64,11 @@ lib/
 
 ## Changelog
 
+### 1.1.0+12
+- More chat tools, wired to the names Studio actually accepts: image tools now send `generate_image` / `edit_picture` (previously `image_generation`, which the server silently dropped), plus new toggles for **Video generation** (`generate_video`), **Ask me questions** (`ask_user` — the model pauses and offers choices), **Task list** (`update_todos`) and **Chat history search** (`search_conversation`), and **Studio skills** (`read_skill` / `create_skill`, which the chat never requested before).
+- Composer chips show the new tools; tool-trace labels/icons added for every Studio tool (generate_video, edit_picture, ask_user, update_todos, search_conversation, deep_research, skills, canvas).
+- MCP: the chat tools sheet now has **Manage MCP servers** (add / test / refresh / enable / per-tool view) and flags servers with a probe error or turned off.
+
 ### 1.0.10+11
 - Videos now work on provider-served models (LM Studio and other OpenAI-compatible backends). Those endpoints reject a `video_url` content part ("content objects must have a 'type' field that is either 'text' or 'image_url'"), so a clip is sampled into up to six JPEG frames (native MediaMetadataRetriever / AVAssetImageGenerator over the `com.duckets.unsloth/video_frames` channel) and sent as `image_url` parts with a `[Video: name · size · duration — N frames …]` caption. Studio's own local engines still receive the real `video_url` part; a clip that cannot be decoded degrades to a text note instead of a 400.
 

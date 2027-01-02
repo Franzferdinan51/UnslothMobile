@@ -8,6 +8,7 @@ import '../theme/app_theme.dart';
 import '../widgets/common.dart';
 import '../core/system_prompt.dart';
 import '../widgets/genui.dart';
+import 'tools_page.dart';
 
 /// Bottom sheet with the per-chat Unsloth Studio controls: thinking, built-in
 /// tools, MCP connectors, knowledge-base grounding, deep research, tool
@@ -111,6 +112,17 @@ class _ChatToolsSheetState extends State<_ChatToolsSheet> {
     o.maxTokens = (mt != null && mt > 0) ? mt : null;
     o.seed = int.tryParse(_seed.text.trim());
     Navigator.of(context).pop(o);
+  }
+
+  /// Opens the full MCP manager (add, test, refresh, enable, per-tool view)
+  /// and reloads the server list when the user comes back.
+  Future<void> _openMcpManager() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const McpServersPage()),
+    );
+    if (!mounted) return;
+    setState(() => _loading = true);
+    await _load();
   }
 
   Widget _title(String t) => Padding(
@@ -350,10 +362,45 @@ class _ChatToolsSheetState extends State<_ChatToolsSheet> {
           ),
           _toolTile(
             label: 'Image generation',
-            subtitle: 'Let the model create images inside the chat.',
+            subtitle: 'Let the model draw and edit images in the chat (needs a connected image model).',
             icon: Icons.image_rounded,
             value: o.tools.contains('image_generation'),
             onChanged: (v) => setState(() => v ? o.tools.add('image_generation') : o.tools.remove('image_generation')),
+          ),
+          _toolTile(
+            label: 'Video generation',
+            subtitle: 'Let the model make short videos in the chat (needs a connected video model).',
+            icon: Icons.movie_creation_rounded,
+            value: o.tools.contains('video_generation'),
+            onChanged: (v) => setState(() => v ? o.tools.add('video_generation') : o.tools.remove('video_generation')),
+          ),
+          _toolTile(
+            label: 'Ask me questions',
+            subtitle: 'Let the model pause and offer a few choices when a decision is yours.',
+            icon: Icons.help_rounded,
+            value: o.tools.contains('ask_user'),
+            onChanged: (v) => setState(() => v ? o.tools.add('ask_user') : o.tools.remove('ask_user')),
+          ),
+          _toolTile(
+            label: 'Task list',
+            subtitle: 'The model keeps a to-do list while it works through a multi-step job.',
+            icon: Icons.checklist_rounded,
+            value: o.tools.contains('task_list'),
+            onChanged: (v) => setState(() => v ? o.tools.add('task_list') : o.tools.remove('task_list')),
+          ),
+          _toolTile(
+            label: 'Chat history search',
+            subtitle: 'Let the model search earlier in this chat once it grows long.',
+            icon: Icons.manage_search_rounded,
+            value: o.tools.contains('chat_history'),
+            onChanged: (v) => setState(() => v ? o.tools.add('chat_history') : o.tools.remove('chat_history')),
+          ),
+          _toolTile(
+            label: 'Studio skills',
+            subtitle: 'Let the model read your enabled Studio skills when a task matches one.',
+            icon: Icons.auto_awesome_rounded,
+            value: o.tools.contains('skills'),
+            onChanged: (v) => setState(() => v ? o.tools.add('skills') : o.tools.remove('skills')),
           ),
           _toolTile(
             label: 'Deep research',
@@ -442,8 +489,12 @@ class _ChatToolsSheetState extends State<_ChatToolsSheet> {
                   children: [
                     for (final s in _servers)
                       FilterChip(
+                        avatar: (s['probe_error'] ?? '').toString().isNotEmpty
+                            ? Icon(Icons.error_outline_rounded, size: 15, color: StudioColors.warning)
+                            : null,
                         label: Text(
-                          (s['display_name'] ?? s['name'] ?? s['id'] ?? 'Server').toString(),
+                          '${(s['display_name'] ?? s['name'] ?? s['id'] ?? 'Server').toString()}'
+                          '${s['is_enabled'] == false ? ' (off)' : ''}',
                           overflow: TextOverflow.ellipsis,
                         ),
                         selected: o.mcpServerIds.contains((s['id'] ?? '').toString()),
@@ -465,6 +516,25 @@ class _ChatToolsSheetState extends State<_ChatToolsSheet> {
               ),
             ),
           ],
+          Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            child: Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _openMcpManager,
+                    icon: const Icon(Icons.hub_outlined, size: 17),
+                    label: const Text('Manage MCP servers'),
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
 
           _title('Tool permissions'),
           _segmented<String>(
